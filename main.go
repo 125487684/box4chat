@@ -1,6 +1,8 @@
 package main
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
@@ -8,38 +10,73 @@ import (
 	"time"
 )
 
-func fetch(url string) {
-	// 带超时的 客户端(默认客户端没有超时)
-	client := &http.Client{Timeout: 10 * time.Second}
+var client = &http.Client{Timeout: 10 * time.Second}
 
-	resp, err := client.Get(url)
-	if err != nil {
-		log.Printf("请求失败： %v", err)
-		return
-	}
-	defer resp.Body.Close() // 必须关闭， 否则连接泄露
+type demoPayload struct {
+	Message string `json:"message"`
+	From    string `json:"from"`
+}
 
-	body, err := io.ReadAll(resp.Body)
+type echoResponse struct {
+	JSON demoPayload `json:"json"`
+}
+
+// postJSON 以 JSON 编码 payload 并向 url 发送 POST 请求，返回响应体；
+// 非 2xx 状态码视为错误，错误信息包含响应内容
+func postJSON(url string, payload any) ([]byte, error) {
+	body, err := json.Marshal(payload)
 	if err != nil {
-		log.Printf("读取响应失败： %v", err)
-		return
+		return nil, fmt.Errorf("encode payload: %w", err)
 	}
-	log.Printf("状态码： %d\n响应： %s", resp.StatusCode, body)
+
+	req, err := http.NewRequest("POST", url, bytes.NewBuffer(body))
+	if err != nil {
+		return nil, fmt.Errorf("build request: %w", err)
+	}
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("do request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("read body: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("unexpected status %d: %s", resp.StatusCode, respBody)
+	}
+
+	return respBody, nil
 }
 
 func helloHandler(w http.ResponseWriter, r *http.Request) {
-	fmt.Fprintf(w, "Hello, World!")
+	fmt.Fprintf(w, "Hello, World")
 }
 
 func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", helloHandler)
 
-	fetch("https://api.github.com/zen")
+	respBody, err := postJSON("http://httpbin.org/post", demoPayload{
+		Message: "hello from box4chat",
+		From:    "M1",
+	})
+	if err != nil {
+		log.Printf("postJSON: %v", err)
+	} else {
+		var echo echoResponse
+		if err := json.Unmarshal(respBody, &echo); err != nil {
+			log.Printf("unmarshal: %v, raw: %s", err, respBody)
+		} else {
+			log.Printf("echo ok: %s (from %s)", echo.JSON.Message, echo.JSON.From)
+		}
+	}
 
 	addr := ":8080"
 	log.Printf("HTTP server listening on %s", addr)
-	if err := http.ListenAndServe(addr, mux); err != nil {
+	if err := http.ListenAndServe(addr, mux); nil != err {
 		log.Fatal(err)
 	}
 }
