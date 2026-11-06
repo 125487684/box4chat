@@ -2,9 +2,9 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"log"
 	"net/http"
-	"io"
 	"time"
 )
 
@@ -20,7 +20,7 @@ func fetch(url string) {
 	defer resp.Body.Close() // 必须关闭， 否则连接泄露
 
 	body, err := io.ReadAll(resp.Body)
-	if err!= nil {
+	if err != nil {
 		log.Printf("读取响应失败： %v", err)
 		return
 	}
