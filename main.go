@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"os"
 	"time"
-	"net/http/httputil"
 )
 
 const (
@@ -79,14 +78,6 @@ func postJSON(url string, payload any, headers map[string]string) ([]byte, error
 	req.Header.Set("Content-Type", "application/json")
 	for k, v := range headers {
 		req.Header.Set(k, v)
-	}
-
-	// 在 postJSON 的 client.Do(req) 之前插入：
-	dump, err := httputil.DumpRequestOut(req, true)  // true = 连 body 一起 dump
-	if err != nil {
-		log.Printf("dump: %v", err)
-	} else {
-		log.Printf("---- outgoing request ----\n%s\n--------------------------", dump)
 	}
 
 	resp, err := client.Do(req)
