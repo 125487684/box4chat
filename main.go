@@ -1,54 +1,36 @@
 package main
 
 import (
-	"bufio"
-	"bytes"
+	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"io"
+	"io/fs"
 	"log"
 	"net/http"
 	"os"
-	"strings"
-	"sync"
 	"time"
+
+	"github.com/125487684/box4chat/chat"
+	"github.com/125487684/box4chat/llm"
 )
 
-const (
-	arkAPIURL = "https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions"
-	arkModelId = "ark-code-latest"
+//go:embed web
+var webFS embed.FS
+
+var (
+	chatHistory = &chat.History{}
+	llmClient   *llm.Client
 )
-
-var client = &http.Client{Timeout: 60 * time.Second}
-var history []arkMessage
-var historyMu sync.Mutex
-
-// arkMessage 是聊天消息的最小单元，Role 为 user/assistant
-// 多轮对话就是这二者交替的列表
-type arkMessage struct {
-	Role	string `json:"role"`
-	Content	string `json:"content"`
-}
-
-// arkRequest 对应 char/completion 的请求体
-type arkRequest struct {
-	Model		string			`json:"model"`
-	Messages	[]arkMessage	`json:"messages"`
-	Stream		bool			`json:"stream,omitempty"`	// omitempty: false时不出现在json中
-}
-
-// arkResponse 的流式形态
-type arkStreamEvent struct {
-	Choices []struct {
-		Delta struct {
-			Content string `json:"content"`
-		} `json:"delta"`
-	} `json:"choices"`
-}
 
 // chatRequest 是 /chat 接口的入参
 type chatRequest struct {
 	Message string `json:"message"`
+}
+
+// deltaEvent 是 /chat 下行 SSE 事件的负载
+type deltaEvent struct {
+	Delta string `json:"delta"`
 }
 
 // statusRecorder 包装 http.ResponseWriter，记录 handler 写入的状态码。
@@ -65,26 +47,26 @@ func (rec *statusRecorder) Flush() {
 	}
 }
 
-
-// writeHeader 截获状态码的写入，先记下再转发给真正的 w
+// WriteHeader 截获状态码的写入，先记下再转发给真正的 w
 func (rec *statusRecorder) WriteHeader(code int) {
 	rec.status = code
 	rec.ResponseWriter.WriteHeader(code)
 }
 
-// withLogging 是访问日志中间件，包装一个handler，记录每个请求的方法，路径，状态码和耗时
-func withLogging(next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
+// withLogging 是访问日志中间件，包装一个 handler，
+// 记录请求的方法、路径、状态码和耗时
+func withLogging(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 
-		next(rec, r) // 调用真正的handler 并全程计时
+		next.ServeHTTP(rec, r) // 调用真正的 handler 并全程计时
 
 		log.Printf("%s %s %d %s", r.Method, r.URL.Path, rec.status, time.Since(start))
-	}
+	})
 }
 
-// chatHandler 处理 POST /chat: 解析用户消息，调用模型，返回 JSON 格式回复
+// chatHandler 处理 POST /chat：解析用户消息，流式调用模型并转发增量
 func chatHandler(w http.ResponseWriter, r *http.Request) {
 	var req chatRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -96,26 +78,10 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	apiKey := os.Getenv("ARK_API_KEY")
-	if apiKey == "" {
-		http.Error(w, "server not configured", http.StatusInternalServerError)
-		return
-	}
-
-	historyMu.Lock()
-	history = append(history, arkMessage{Role: "user", Content: req.Message})
-	snapshot := make([]arkMessage, len(history))
+	snapshot := chatHistory.AddUser(req.Message)
 	log.Printf("chat: received %q (history=%d)", req.Message, len(snapshot))
-	copy(snapshot, history)
-	historyMu.Unlock()
 
-	// reply, err := arkChat(apiKey, snapshot)
-	// if err != nil {
-	// 	log.Printf("arkChat: %v", err)
-	// 	http.Error(w, "model request failed", http.StatusBadGateway)
-	// 	return
-	// }
-	flusher, ok := w.(http.Flusher)	// 类型断言，这层 w 支持即使推送吗
+	flusher, ok := w.(http.Flusher) // 类型断言，这层 w 支持即时推送吗
 	if !ok {
 		http.Error(w, "streaming unsupported", http.StatusInternalServerError)
 		return
@@ -123,119 +89,57 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 
-	reply, err := arkChatStream(apiKey, snapshot, func(delta string) {
-		fmt.Fprintf(w, "data: %q\n\n", delta)
+	reply, err := llmClient.ChatStream(snapshot, func(delta string) {
+		if ev, err := json.Marshal(deltaEvent{Delta: delta}); err == nil {
+			fmt.Fprintf(w, "data: %s\n\n", ev)
+		}
 		flusher.Flush()
 	})
 	if err != nil {
-		log.Printf("arkChatStream: %v", err)
-		fmt.Fprint(w, "data: [ERROR]\n\n")   // 以事件形式告知下游失败
+		log.Printf("ChatStream: %v", err)
+		fmt.Fprint(w, "data: [ERROR]\n\n") // 以事件形式告知下游失败
 		flusher.Flush()
-		return                                // 不把残缺回复写进历史
+		return // 不把残缺回复写进历史
 	}
 	fmt.Fprint(w, "data: [DONE]\n\n")
 	flusher.Flush()
 
-	historyMu.Lock()
-	history = append(history, arkMessage{Role: "assistant", Content: reply})
-	hj, mErr := json.Marshal(history)
-	historyMu.Unlock()
-
-	if mErr != nil {
-		log.Printf("marshal history: %v", mErr)
-	} else {
-		log.Printf("chat: history: %s", hj)
-	}
+	chatHistory.AddAssistant(reply)
+	log.Printf("chat: history: %s", chatHistory.JSON())
 }
 
-// arkChatStream 发送流式对话请求，每收到一段增量文本调用 onDelta，
-// 返回拼接后的完整恢复
-func arkChatStream(apiKey string, messages []arkMessage, onDelta func(string)) (string, error) {
-	var full strings.Builder
-
-	err := postJSONStream(arkAPIURL, arkRequest{
-		Model:		arkModelId,
-		Messages:	messages,
-		Stream:		true,
-	}, map[string]string{
-		"Authorization": "Bearer " + apiKey,
-	}, func(line []byte) error {
-		s := string(line)
-		if !strings.HasPrefix(s, "data: ") {	// SSE 协议，有效行以 data: 开头
-			return nil							// 空行，注释等忽略
-		}
-		s = strings.TrimPrefix(s, "data: ")
-		if s == "[DONE]" {						// 结束标记
-			return nil
-		}
-
-		var ev arkStreamEvent
-		if err := json.Unmarshal([]byte(s), &ev); err != nil {
-			return fmt.Errorf("decode stream event: %w", err)
-		}
-		if len(ev.Choices) == 0 {
-			return nil
-		}
-		delta := ev.Choices[0].Delta.Content
-		if delta == "" {
-			return nil
-		}
-		full.WriteString(delta)					// 累计完整回复
-		onDelta(delta)							// 增量交给调用方
-		return nil
-	})
-	if err != nil {
-		return "", fmt.Errorf("ark stream: %w", err)
+// loadLLMConfig 从环境变量读取模型服务配置并构造客户端。
+// 默认值只是当前便利，换厂商时设置对应变量即可，无需改代码。
+func loadLLMConfig() (*llm.Client, error) {
+	apiKey := os.Getenv("LLM_API_KEY")
+	if apiKey == "" {
+		return nil, errors.New("LLM_API_KEY not set")
 	}
-	return full.String(), nil
-}
-
-// postJSONStream 发送 JSON POST 请求， 不等待完整响应，
-// 将收到的每个数据块交给 onChunk 处理。
-// 非 2xx 状态码视为错误。
-func postJSONStream(url string, payload any, headers map[string]string, onChunk func([]byte) error) error {
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return fmt.Errorf("encode payload: %w", err)
+	baseURL := os.Getenv("LLM_BASE_URL")
+	if baseURL == "" {
+		baseURL = "https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions"
 	}
-
-	req, err := http.NewRequest("POST", url, bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("build request: %w", err)
+	model := os.Getenv("LLM_MODEL")
+	if model == "" {
+		model = "ark-code-latest"
 	}
-	req.Header.Set("Content-Type", "application/json")
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("do request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		respBody, _ := io.ReadAll(resp.Body)
-		return fmt.Errorf("unexpected status %d: %s", resp.StatusCode, respBody)
-	}
-
-	scanner := bufio.NewScanner(resp.Body) // 按行读流
-	for scanner.Scan() {
-		if err := onChunk(scanner.Bytes()); err != nil {
-			return fmt.Errorf("onChunk: %w", err)
-		}
-	}
-	return scanner.Err()
-}
-
-func helloHandler(w http.ResponseWriter, r *http.Request) {
-	fmt.Fprintf(w, "Hello, World")
+	return llm.NewClient(baseURL, apiKey, model), nil
 }
 
 func main() {
+	var err error
+	if llmClient, err = loadLLMConfig(); err != nil {
+		log.Fatal(err) // 配置不齐，启动即失败（fail fast 只适用于启动期）
+	}
+
+	webRoot, err := fs.Sub(webFS, "web")
+	if err != nil {
+		log.Fatal(err)
+	}
+
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", withLogging(helloHandler))
-	mux.HandleFunc("/chat", withLogging(chatHandler))
+	mux.Handle("/", withLogging(http.FileServer(http.FS(webRoot))))
+	mux.Handle("/chat", withLogging(http.HandlerFunc(chatHandler)))
 
 	addr := ":8080"
 	log.Printf("HTTP server listening on %s", addr)

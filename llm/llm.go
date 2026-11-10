@@ -1,0 +1,131 @@
+package llm
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+)
+
+// Client 是 OpenAI 兼容对话服务的客户端。
+// baseURL/model 由调用方注入，客户端不绑定任何厂商。
+type Client struct {
+	baseURL string
+	apiKey  string
+	model   string
+	http    *http.Client
+}
+
+// NewClient 创建对话客户端，baseURL 为任意 OpenAI 兼容的
+// chat/completions 端点。
+func NewClient(baseURL, apiKey, model string) *Client {
+	return &Client{
+		baseURL: baseURL,
+		apiKey:  apiKey,
+		model:   model,
+		http:    &http.Client{Timeout: 60 * time.Second},
+	}
+}
+
+// Message 是聊天消息的最小单元，Role 为 user/assistant。
+// 多轮对话就是这二者交替的列表。
+type Message struct {
+	Role    string `json:"role"`
+	Content string `json:"content"`
+}
+
+// request 对应 chat/completions 的请求体
+type request struct {
+	Model    string    `json:"model"`
+	Messages []Message `json:"messages"`
+	Stream   bool      `json:"stream,omitempty"` // omitempty: false 时不出现在 JSON 中
+}
+
+// streamEvent 对应流式响应中单个事件的负载
+type streamEvent struct {
+	Choices []struct {
+		Delta struct {
+			Content string `json:"content"`
+		} `json:"delta"`
+	} `json:"choices"`
+}
+
+// ChatStream 发送流式对话请求，每收到一段增量文本调用 onDelta，
+// 返回拼接后的完整回复。
+func (c *Client) ChatStream(messages []Message, onDelta func(string)) (string, error) {
+	var full strings.Builder
+
+	err := c.postJSONStream(request{
+		Model:    c.model,
+		Messages: messages,
+		Stream:   true,
+	}, func(line []byte) error {
+		s := string(line)
+		if !strings.HasPrefix(s, "data: ") { // SSE 协议，有效行以 data: 开头
+			return nil // 空行、注释等忽略
+		}
+		s = strings.TrimPrefix(s, "data: ")
+		if s == "[DONE]" { // 结束标记
+			return nil
+		}
+
+		var ev streamEvent
+		if err := json.Unmarshal([]byte(s), &ev); err != nil {
+			return fmt.Errorf("decode stream event: %w", err)
+		}
+		if len(ev.Choices) == 0 {
+			return nil
+		}
+		delta := ev.Choices[0].Delta.Content
+		if delta == "" {
+			return nil
+		}
+		full.WriteString(delta) // 累计完整回复
+		onDelta(delta)          // 增量交给调用方
+		return nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("llm stream: %w", err)
+	}
+	return full.String(), nil
+}
+
+// postJSONStream 向 Client 的端点发送 JSON POST 请求，不等待完整响应，
+// 将收到的每行数据交给 onChunk 处理。
+// 非 2xx 状态码视为错误，错误信息包含响应内容。
+func (c *Client) postJSONStream(payload any, onChunk func([]byte) error) error {
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return fmt.Errorf("encode payload: %w", err)
+	}
+
+	req, err := http.NewRequest("POST", c.baseURL, bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("build request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+c.apiKey)
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("do request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		respBody, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("unexpected status %d: %s", resp.StatusCode, respBody)
+	}
+
+	scanner := bufio.NewScanner(resp.Body) // 按行读流
+	for scanner.Scan() {
+		if err := onChunk(scanner.Bytes()); err != nil {
+			return fmt.Errorf("onChunk: %w", err)
+		}
+	}
+	return scanner.Err()
+}
