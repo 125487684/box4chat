@@ -61,7 +61,7 @@ type statusRecorder struct {
 }
 
 // writerHeader 截获状态码的写入，先记下再转发给真正的 w
-func (rec *statusRecorder) WriterHeader (code int) {
+func (rec *statusRecorder) WriteHeader(code int) {
 	rec.status = code
 	rec.ResponseWriter.WriteHeader(code)
 }
@@ -120,7 +120,7 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 	} else {
 		log.Printf("chat: history: %s", hj)
 	}
-	
+
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if err := json.NewEncoder(w).Encode(chatResponse{Reply: reply}); err != nil {
 		log.Printf("encode response: %v", err)
