@@ -16,7 +16,7 @@ const (
 	arkModelId = "ark-code-latest"
 )
 
-var client = &http.Client{Timeout: 10 * time.Second}
+var client = &http.Client{Timeout: 60 * time.Second}
 
 // arkMessage 是聊天消息的最小单元，Role 为 user/assistant
 // 多轮对话就是这二者交替的列表
@@ -40,6 +40,49 @@ type arkResponse struct {
 	} `json:"choices"`
 }
 
+// chatRequest 是 /chat 接口的入参
+type chatRequest struct {
+	Message string `json:"message"`
+}
+
+// chatResponse 是 /chat 接口的出参
+type chatResponse struct {
+	Reply string `json:"reply"`
+}
+
+// chatHandler 处理 POST /chat: 解析用户消息，调用模型，返回 JSON 格式回复
+func chatHandler(w http.ResponseWriter, r *http.Request) {
+	var req chatRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	if req.Message == "" {
+		http.Error(w, "message is required", http.StatusBadRequest)
+		return
+	}
+
+	apiKey := os.Getenv("ARK_API_KEY")
+	if apiKey == "" {
+		http.Error(w, "server not configured", http.StatusInternalServerError)
+		return
+	}
+
+	reply, err := arkChat(apiKey, []arkMessage{
+		{Role: "user", Content: req.Message},
+	})
+	if err != nil {
+		log.Printf("arkChat: %v", err)
+		http.Error(w, "model request failed", http.StatusBadGateway)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	if err := json.NewEncoder(w).Encode(chatResponse{Reply: reply}); err != nil {
+		log.Printf("encode response: %v", err)
+	}
+}
+
 // arkChat 发送一轮对话并返回回复文本
 func arkChat(apiKey string, messages []arkMessage) (string, error) {
 	body, err := postJSON(arkAPIURL, arkRequest{
@@ -54,7 +97,7 @@ func arkChat(apiKey string, messages []arkMessage) (string, error) {
 
 	var resp arkResponse
 	if err := json.Unmarshal(body, &resp); err != nil {
-		return "", fmt.Errorf("decode ark response: %w", err, )
+		return "", fmt.Errorf("decode ark response: %w", err)
 	}
 	if len(resp.Choices) == 0 {
 		// 完整响应放进错误，方便排查
@@ -104,19 +147,7 @@ func helloHandler(w http.ResponseWriter, r *http.Request) {
 func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", helloHandler)
-
-	apiKey := os.Getenv("ARK_API_KEY")
-	if apiKey == "" {
-		log.Fatal("ARK_API_KEY not set")
-	}
-
-	reply, err := arkChat(apiKey, []arkMessage{
-		{Role: "user", Content: "用一句话介绍你自己"},
-	})
-	if err != nil {
-		log.Fatalf("arkChat: %v", err)
-	}
-	log.Printf("model reply: %s", reply)
+	mux.HandleFunc("/chat", chatHandler)
 
 	addr := ":8080"
 	log.Printf("HTTP server listening on %s", addr)
