@@ -89,7 +89,7 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 
-	reply, err := llmClient.ChatStream(snapshot, func(delta string) {
+	reply, err := llmClient.ChatStream(r.Context(), snapshot, func(delta string) {
 		if ev, err := json.Marshal(deltaEvent{Delta: delta}); err == nil {
 			fmt.Fprintf(w, "data: %s\n\n", ev)
 		}

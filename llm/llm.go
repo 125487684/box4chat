@@ -3,9 +3,11 @@ package llm
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -27,7 +29,16 @@ func NewClient(baseURL, apiKey, model string) *Client {
 		baseURL: baseURL,
 		apiKey:  apiKey,
 		model:   model,
-		http:    &http.Client{Timeout: 60 * time.Second},
+		http: &http.Client{
+			// 不设整体 Timeout：流式响应的 body 读取可能持续数分钟，
+			// 各阶段的限时交给 Transport
+			Transport: &http.Transport{
+				DialContext:           (&net.Dialer{Timeout: 10 * time.Second}).DialContext, // TCP 建连 10s
+				TLSHandshakeTimeout:   10 * time.Second,                                     // TLS 握手 10s
+				ResponseHeaderTimeout: 30 * time.Second,                                     // 等响应头 30s（上游收到请求后必须在 30s 内开始回话）
+				IdleConnTimeout:       90 * time.Second,                                     // 空闲连接池回收
+			},
+		},
 	}
 }
 
@@ -56,10 +67,10 @@ type streamEvent struct {
 
 // ChatStream 发送流式对话请求，每收到一段增量文本调用 onDelta，
 // 返回拼接后的完整回复。
-func (c *Client) ChatStream(messages []Message, onDelta func(string)) (string, error) {
+func (c *Client) ChatStream(ctx context.Context, messages []Message, onDelta func(string)) (string, error) {
 	var full strings.Builder
 
-	err := c.postJSONStream(request{
+	err := c.postJSONStream(ctx, request{
 		Model:    c.model,
 		Messages: messages,
 		Stream:   true,
@@ -97,13 +108,13 @@ func (c *Client) ChatStream(messages []Message, onDelta func(string)) (string, e
 // postJSONStream 向 Client 的端点发送 JSON POST 请求，不等待完整响应，
 // 将收到的每行数据交给 onChunk 处理。
 // 非 2xx 状态码视为错误，错误信息包含响应内容。
-func (c *Client) postJSONStream(payload any, onChunk func([]byte) error) error {
+func (c *Client) postJSONStream(ctx context.Context, payload any, onChunk func([]byte) error) error {
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return fmt.Errorf("encode payload: %w", err)
 	}
 
-	req, err := http.NewRequest("POST", c.baseURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, "POST", c.baseURL, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("build request: %w", err)
 	}
