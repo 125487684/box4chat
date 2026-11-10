@@ -37,15 +37,6 @@ type arkRequest struct {
 	Stream		bool			`json:"stream,omitempty"`	// omitempty: false时不出现在json中
 }
 
-// arkResponse 对应方舟的响应体，只声明用到的字段，JSON中多余字段会被静默忽略
-type arkResponse struct {
-	Choices []struct {
-		Message struct {
-			Content string `json:"content"`
-		} `json:"message"`
-	} `json:"choices"`
-}
-
 // arkResponse 的流式形态
 type arkStreamEvent struct {
 	Choices []struct {
@@ -58,11 +49,6 @@ type arkStreamEvent struct {
 // chatRequest 是 /chat 接口的入参
 type chatRequest struct {
 	Message string `json:"message"`
-}
-
-// chatResponse 是 /chat 接口的出参
-type chatResponse struct {
-	Reply string `json:"reply"`
 }
 
 // statusRecorder 包装 http.ResponseWriter，记录 handler 写入的状态码。
@@ -162,29 +148,6 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// arkChat 发送一轮对话并返回回复文本
-func arkChat(apiKey string, messages []arkMessage) (string, error) {
-	body, err := postJSON(arkAPIURL, arkRequest{
-		Model:		arkModelId,
-		Messages:	messages,
-	}, map[string]string{
-		"Authorization": "Bearer " + apiKey,
-	})
-	if err != nil {
-		return "", fmt.Errorf("ark request: %w", err)
-	}
-
-	var resp arkResponse
-	if err := json.Unmarshal(body, &resp); err != nil {
-		return "", fmt.Errorf("decode ark response: %w", err)
-	}
-	if len(resp.Choices) == 0 {
-		// 完整响应放进错误，方便排查
-		return "", fmt.Errorf("empty choices, raw response: %s", body)
-	}
-	return resp.Choices[0].Message.Content, nil
-}
-
 // arkChatStream 发送流式对话请求，每收到一段增量文本调用 onDelta，
 // 返回拼接后的完整恢复
 func arkChatStream(apiKey string, messages []arkMessage, onDelta func(string)) (string, error) {
@@ -225,40 +188,6 @@ func arkChatStream(apiKey string, messages []arkMessage, onDelta func(string)) (
 		return "", fmt.Errorf("ark stream: %w", err)
 	}
 	return full.String(), nil
-}
-
-// postJSON 以 JSON 编码 payload 并向 url 发送 POST 请求，返回响应体；
-// 非 2xx 状态码视为错误，错误信息包含响应内容
-func postJSON(url string, payload any, headers map[string]string) ([]byte, error) {
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return nil, fmt.Errorf("encode payload: %w", err)
-	}
-
-	req, err := http.NewRequest("POST", url, bytes.NewBuffer(body))
-	if err != nil {
-		return nil, fmt.Errorf("build request: %w", err)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	for k, v := range headers {
-		req.Header.Set(k, v)
-	}
-
-	resp, err := client.Do(req)
-	if err != nil {
-		return nil, fmt.Errorf("do request: %w", err)
-	}
-	defer resp.Body.Close()
-
-	respBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, fmt.Errorf("read body: %w", err)
-	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("unexpected status %d: %s", resp.StatusCode, respBody)
-	}
-
-	return respBody, nil
 }
 
 // postJSONStream 发送 JSON POST 请求， 不等待完整响应，
