@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"sync"
 	"time"
 )
 
@@ -17,6 +18,8 @@ const (
 )
 
 var client = &http.Client{Timeout: 60 * time.Second}
+var history []arkMessage
+var historyMu sync.Mutex
 
 // arkMessage 是聊天消息的最小单元，Role 为 user/assistant
 // 多轮对话就是这二者交替的列表
@@ -68,14 +71,22 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	reply, err := arkChat(apiKey, []arkMessage{
-		{Role: "user", Content: req.Message},
-	})
+	historyMu.Lock()
+	history = append(history, arkMessage{Role: "user", Content: req.Message})
+	snapshot := make([]arkMessage, len(history))
+	copy(snapshot, history)
+	historyMu.Unlock()
+
+	reply, err := arkChat(apiKey, snapshot)
 	if err != nil {
 		log.Printf("arkChat: %v", err)
 		http.Error(w, "model request failed", http.StatusBadGateway)
 		return
 	}
+
+	historyMu.Lock()
+	history = append(history, arkMessage{Role: "assistant", Content: reply})
+	historyMu.Unlock()
 
 	w.Header().Set("Content-Type", "application/json")
 	if err := json.NewEncoder(w).Encode(chatResponse{Reply: reply}); err != nil {
