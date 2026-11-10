@@ -88,7 +88,7 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 	history = append(history, arkMessage{Role: "assistant", Content: reply})
 	historyMu.Unlock()
 
-	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if err := json.NewEncoder(w).Encode(chatResponse{Reply: reply}); err != nil {
 		log.Printf("encode response: %v", err)
 	}
