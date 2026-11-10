@@ -53,6 +53,31 @@ type chatResponse struct {
 	Reply string `json:"reply"`
 }
 
+// statusRecorder 包装 http.ResponseWriter，记录 handler 写入的状态吗。
+// handler 只能向 w 写，不能从 w 读，想事后知道状态码必须在写入时截获。
+type statusRecorder struct {
+	http.ResponseWriter // 内嵌，继承 ResponseWriter 的全部方法
+	status int
+}
+
+// writerHeader 截获状态码的写入，先记下再转发给真正的 w
+func (rec *statusRecorder) WriterHeader (code int) {
+	rec.status = code
+	rec.ResponseWriter.WriteHeader(code)
+}
+
+// withLogging 是访问日志中间件按，包装一个handler，记录每个请求的方法，路径，状态码和耗时
+func withLogging(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+
+		next(rec, r) // 调用真正的handler 并全程计时
+
+		log.Printf("%s %s %d %s", r.Method, r.URL.Path, rec.status, time.Since(start))
+	}
+}
+
 // chatHandler 处理 POST /chat: 解析用户消息，调用模型，返回 JSON 格式回复
 func chatHandler(w http.ResponseWriter, r *http.Request) {
 	var req chatRequest
@@ -74,6 +99,7 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 	historyMu.Lock()
 	history = append(history, arkMessage{Role: "user", Content: req.Message})
 	snapshot := make([]arkMessage, len(history))
+	log.Printf("chat: received %q (history=%d)", req.Message, len(snapshot))
 	copy(snapshot, history)
 	historyMu.Unlock()
 
@@ -86,8 +112,15 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 
 	historyMu.Lock()
 	history = append(history, arkMessage{Role: "assistant", Content: reply})
+	hj, mErr := json.Marshal(history)
 	historyMu.Unlock()
 
+	if mErr != nil {
+		log.Printf("marshal history: %v", mErr)
+	} else {
+		log.Printf("chat: history: %s", hj)
+	}
+	
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if err := json.NewEncoder(w).Encode(chatResponse{Reply: reply}); err != nil {
 		log.Printf("encode response: %v", err)
@@ -157,8 +190,8 @@ func helloHandler(w http.ResponseWriter, r *http.Request) {
 
 func main() {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", helloHandler)
-	mux.HandleFunc("/chat", chatHandler)
+	mux.HandleFunc("/", withLogging(helloHandler))
+	mux.HandleFunc("/chat", withLogging(chatHandler))
 
 	addr := ":8080"
 	log.Printf("HTTP server listening on %s", addr)
