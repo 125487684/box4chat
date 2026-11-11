@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"time"
+	"sync"
 
 	"github.com/125487684/box4chat/chat"
 	"github.com/125487684/box4chat/llm"
@@ -19,6 +20,7 @@ import (
 var webFS embed.FS
 
 var (
+	llmMu		sync.Mutex
 	chatHistory = &chat.History{}
 	llmClient   *llm.Client
 )
@@ -38,6 +40,20 @@ type deltaEvent struct {
 type statusRecorder struct {
 	http.ResponseWriter // 内嵌，继承 ResponseWriter 的全部方法
 	status int
+}
+
+// configRequest 是 /config 接口入参
+type configRequest struct {
+	BaseURL	string	`json:"baseURL"`
+	APIKey	string	`json:"apiKey"`
+	Model	string	`json:"model"`
+}
+
+// configResponse 是 /config 接口出参，不返回 apiKey
+type configResponse struct {
+	BaseURL	string	`json:"baseURL"`
+	Model	string	`json:"model"`
+	HasKey	bool	`json:"hasKey"`
 }
 
 // Flush 转发给内层 ResponseWriter，否则流式推送会被中间件这层缓冲住
@@ -108,6 +124,48 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 	log.Printf("chat: history: %s", chatHistory.JSON())
 }
 
+// configHandler 返回当前模型服务配置
+func configHandler(w http.ResponseWriter, r *http.Request) {
+	llmMu.Lock()
+	c := llmClient
+	llmMu.Unlock()
+
+	if c == nil {
+		http.Error(w, "llm client not configured", http.StatusServiceUnavailable)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	json.NewEncoder(w).Encode(configResponse{
+		BaseURL:	c.BaseURL(),
+		Model:		c.Model(),
+		HasKey:		c.HasKey(),
+	})
+}
+
+// setConfigHandler 接收浏览器提交的配置并且热替换 客户端
+// 在途请求旧客户端跑，新请求使用新客户端
+func setConfigHandler(w http.ResponseWriter, r *http.Request) {
+	var req configRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalild request body", http.StatusBadRequest)
+		return
+	}
+	if req.BaseURL == "" || req.APIKey == "" || req.Model == "" {
+		http.Error(w, "baseURL, apiKey and model are required", http.StatusBadRequest)
+		return
+	}
+
+	newClient := llm.NewClient(req.BaseURL, req.APIKey, req.Model)
+
+	llmMu.Lock()
+	llmClient = newClient
+	llmMu.Unlock()
+
+	log.Printf("config: llm client replaced (model=%s baseURL=%s)", req.Model, req.BaseURL)
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
+}
+
 // loadLLMConfig 从环境变量读取模型服务配置并构造客户端。
 // 默认值只是当前便利，换厂商时设置对应变量即可，无需改代码。
 func loadLLMConfig() (*llm.Client, error) {
@@ -140,6 +198,8 @@ func main() {
 	mux := http.NewServeMux()
 	mux.Handle("/", withLogging(http.FileServer(http.FS(webRoot))))
 	mux.Handle("/chat", withLogging(http.HandlerFunc(chatHandler)))
+	mux.Handle("GET /config", withLogging(http.HandlerFunc(configHandler)))
+	mux.Handle("POST /config", withLogging(http.HandlerFunc(setConfigHandler)))
 
 	addr := ":8080"
 	log.Printf("HTTP server listening on %s", addr)

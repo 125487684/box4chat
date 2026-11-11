@@ -140,3 +140,12 @@ func (c *Client) postJSONStream(ctx context.Context, payload any, onChunk func([
 	}
 	return scanner.Err()
 }
+
+// BaseURL 返回当前端点地址
+func (c *Client) BaseURL() string { return c.baseURL }
+
+// Model 返回当前模型标识
+func (c *Client) Model() string { return c.model }
+
+// HasKey 返回是否配置密钥
+func (c *Client) HasKey() bool { return c.apiKey != "" }
