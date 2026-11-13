@@ -22,8 +22,8 @@ type Client struct {
 	http    *http.Client
 }
 
-// NewClient 创建对话客户端，baseURL 为任意 OpenAI 兼容的
-// chat/completions 端点。
+// NewClient 创建对话客户端，baseURL 指到 OpenAI 兼容服务的版本前缀
+// （如 https://host/v1），端点后缀由客户端补全。
 func NewClient(baseURL, apiKey, model string) *Client {
 	return &Client{
 		baseURL: baseURL,
@@ -105,6 +105,12 @@ func (c *Client) ChatStream(ctx context.Context, messages []Message, onDelta fun
 	return full.String(), nil
 }
 
+// endpoint 返回完整的对话端点：baseURL 指到版本前缀（如 /v1），
+// 客户端按 OpenAI 兼容协议补全 /chat/completions
+func (c *Client) endpoint() string {
+	return strings.TrimSuffix(c.baseURL, "/") + "/chat/completions"
+}
+
 // postJSONStream 向 Client 的端点发送 JSON POST 请求，不等待完整响应，
 // 将收到的每行数据交给 onChunk 处理。
 // 非 2xx 状态码视为错误，错误信息包含响应内容。
@@ -114,7 +120,7 @@ func (c *Client) postJSONStream(ctx context.Context, payload any, onChunk func([
 		return fmt.Errorf("encode payload: %w", err)
 	}
 
-	req, err := http.NewRequestWithContext(ctx, "POST", c.baseURL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, "POST", c.endpoint(), bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("build request: %w", err)
 	}

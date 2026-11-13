@@ -9,8 +9,8 @@ import (
 	"log"
 	"net/http"
 	"os"
-	"time"
 	"sync"
+	"time"
 
 	"github.com/125487684/box4chat/chat"
 	"github.com/125487684/box4chat/llm"
@@ -94,6 +94,15 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 取引用加锁读：客户端可能被 /config 热替换，nil 表示尚未配置
+	llmMu.Lock()
+	client := llmClient
+	llmMu.Unlock()
+	if client == nil {
+		http.Error(w, "llm client not configured", http.StatusServiceUnavailable)
+		return
+	}
+
 	snapshot := chatHistory.AddUser(req.Message)
 	log.Printf("chat: received %q (history=%d)", req.Message, len(snapshot))
 
@@ -105,7 +114,7 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 
-	reply, err := llmClient.ChatStream(r.Context(), snapshot, func(delta string) {
+	reply, err := client.ChatStream(r.Context(), snapshot, func(delta string) {
 		if ev, err := json.Marshal(deltaEvent{Delta: delta}); err == nil {
 			fmt.Fprintf(w, "data: %s\n\n", ev)
 		}
@@ -147,7 +156,7 @@ func configHandler(w http.ResponseWriter, r *http.Request) {
 func setConfigHandler(w http.ResponseWriter, r *http.Request) {
 	var req configRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "invalild request body", http.StatusBadRequest)
+		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
 	if req.BaseURL == "" || req.APIKey == "" || req.Model == "" {
@@ -175,7 +184,7 @@ func loadLLMConfig() (*llm.Client, error) {
 	}
 	baseURL := os.Getenv("LLM_BASE_URL")
 	if baseURL == "" {
-		baseURL = "https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions"
+		baseURL = "https://ark.cn-beijing.volces.com/api/coding/v3"
 	}
 	model := os.Getenv("LLM_MODEL")
 	if model == "" {
@@ -187,7 +196,9 @@ func loadLLMConfig() (*llm.Client, error) {
 func main() {
 	var err error
 	if llmClient, err = loadLLMConfig(); err != nil {
-		log.Fatal(err) // 配置不齐，启动即失败（fail fast 只适用于启动期）
+		// 环境变量缺失不阻断启动：允许纯靠页面配置（热替换路径）
+		log.Printf("startup: %v (可在页面“模型设置”中配置)", err)
+		llmClient = nil
 	}
 
 	webRoot, err := fs.Sub(webFS, "web")
