@@ -9,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -165,6 +166,7 @@ func setConfigHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// apiKey 留空表示沿用当前已设置的密钥（换 model/baseURL 不必重输 key）
+	// 修改 url 必须修改 apiKey 否则可以伪造配置请求获取 apiKey
 	apiKey := req.APIKey
 	if apiKey == "" {
 		llmMu.Lock()
@@ -172,6 +174,11 @@ func setConfigHandler(w http.ResponseWriter, r *http.Request) {
 		llmMu.Unlock()
 		if c == nil || !c.HasKey() {
 			http.Error(w, "apiKey is required", http.StatusBadRequest)
+			return
+		}
+		normalize := func(u string) string { return strings.TrimSuffix(u, "/") }
+		if normalize(req.BaseURL) != normalize(c.BaseURL()) {
+			http.Error(w, "apiKey is required when baseURL changes", http.StatusBadRequest)
 			return
 		}
 		apiKey = c.APIKey()
@@ -225,7 +232,7 @@ func main() {
 	mux.Handle("GET /config", withLogging(http.HandlerFunc(configHandler)))
 	mux.Handle("POST /config", withLogging(http.HandlerFunc(setConfigHandler)))
 
-	addr := ":8080"
+	addr := "127.0.0.1:8080"
 	log.Printf("HTTP server listening on %s", addr)
 	if err := http.ListenAndServe(addr, mux); nil != err {
 		log.Fatal(err)
