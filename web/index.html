@@ -5,23 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>box4chat</title>
   <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="config.css">
 </head>
 <body>
-   <main class="chat">
-    <details class="settings">
-      <summary>模型设置</summary>
-      <label>Base URL <input id="cfg-baseurl" type="text"></label>
-      <label>API Key <input id="cfg-key" type="password"></label>
-      <label>Model <input id="cfg-model" type="text"></label>
-      <button id="cfg-save" type="button">保存</button>
-      <span id="cfg-status"></span>
-    </details>
+  <main class="chat">
+    <div id="config-root"></div>
     <div id="log" class="log"></div>
     <form id="form" class="input">
       <input id="msg" autocomplete="off" placeholder="输入消息…" required>
       <button>发送</button>
     </form>
   </main>
-  <script src="app.js"></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>

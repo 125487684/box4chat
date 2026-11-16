@@ -1,0 +1,54 @@
+/* config.css — 配置模块样式，独立于聊天界面样式（style.css） */
+
+/* 模型设置区 */
+.settings {
+  padding: 12px;
+  background: #fff;
+  border-bottom: 1px solid #eee;
+}
+
+.settings summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.settings label {
+  display: block;
+  margin: 8px 0;
+  font-size: 13px;
+  color: #666;
+}
+
+.settings input {
+  width: 100%;
+  padding: 6px 10px;
+  border: 1px solid #ccc;
+  border-radius: 6px;
+}
+
+.settings small {
+  display: block;
+  margin-top: 2px;
+  color: #999;
+}
+
+.settings button {
+  padding: 6px 16px;
+  border: none;
+  border-radius: 6px;
+  background: #2563eb;
+  color: #fff;
+  cursor: pointer;
+}
+
+.cfg-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+#cfg-status {
+  font-size: 13px;
+}

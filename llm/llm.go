@@ -155,3 +155,7 @@ func (c *Client) Model() string { return c.model }
 
 // HasKey 返回是否配置密钥
 func (c *Client) HasKey() bool { return c.apiKey != "" }
+
+// APIKey 返回当前密钥。仅供服务端内部构造新 Client 使用，
+// 不得出现在任何对外响应中。
+func (c *Client) APIKey() string { return c.apiKey }

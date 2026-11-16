@@ -159,12 +159,25 @@ func setConfigHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
-	if req.BaseURL == "" || req.APIKey == "" || req.Model == "" {
-		http.Error(w, "baseURL, apiKey and model are required", http.StatusBadRequest)
+	if req.BaseURL == "" || req.Model == "" {
+		http.Error(w, "baseURL and model are required", http.StatusBadRequest)
 		return
 	}
 
-	newClient := llm.NewClient(req.BaseURL, req.APIKey, req.Model)
+	// apiKey 留空表示沿用当前已设置的密钥（换 model/baseURL 不必重输 key）
+	apiKey := req.APIKey
+	if apiKey == "" {
+		llmMu.Lock()
+		c := llmClient
+		llmMu.Unlock()
+		if c == nil || !c.HasKey() {
+			http.Error(w, "apiKey is required", http.StatusBadRequest)
+			return
+		}
+		apiKey = c.APIKey()
+	}
+
+	newClient := llm.NewClient(req.BaseURL, apiKey, req.Model)
 
 	llmMu.Lock()
 	llmClient = newClient
