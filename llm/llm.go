@@ -51,9 +51,10 @@ type Message struct {
 
 // request 对应 chat/completions 的请求体
 type request struct {
-	Model    string    `json:"model"`
-	Messages []Message `json:"messages"`
-	Stream   bool      `json:"stream,omitempty"` // omitempty: false 时不出现在 JSON 中
+	Model     string    `json:"model"`
+	Messages  []Message `json:"messages"`
+	Stream    bool      `json:"stream,omitempty"`     // omitempty: false 时不出现在 JSON 中
+	MaxTokens int       `json:"max_tokens,omitempty"` // omitempty：0 时不出现在 JSON 中
 }
 
 // streamEvent 对应流式响应中单个事件的负载
@@ -145,6 +146,41 @@ func (c *Client) postJSONStream(ctx context.Context, payload any, onChunk func([
 		}
 	}
 	return scanner.Err()
+}
+
+// Verify 发送一个 max_tokens=1 的最小请求，验证端点连通性和凭证有效性
+// 10s 超时，只读不产生任何状态变更
+func (c *Client) Verify(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+
+	body, err := json.Marshal(request{
+		Model:     c.model,
+		Messages:  []Message{{Role: "user", Content: "ping"}},
+		MaxTokens: 1,
+	})
+	if err != nil {
+		return fmt.Errorf("encode payload: %w", err)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, "POST", c.endpoint(), bytes.NewReader(body))
+	if err != nil {
+		return fmt.Errorf("build request: %w", err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+c.apiKey)
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("do request: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 512))
+		return fmt.Errorf("unexpected status %d: %s", resp.StatusCode, respBody)
+	}
+	return nil
 }
 
 // BaseURL 返回当前端点地址

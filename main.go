@@ -21,7 +21,7 @@ import (
 var webFS embed.FS
 
 var (
-	llmMu		sync.Mutex
+	llmMu       sync.Mutex
 	chatHistory = &chat.History{}
 	llmClient   *llm.Client
 )
@@ -40,21 +40,21 @@ type deltaEvent struct {
 // handler 只能向 w 写，不能从 w 读，想事后知道状态码必须在写入时截获。
 type statusRecorder struct {
 	http.ResponseWriter // 内嵌，继承 ResponseWriter 的全部方法
-	status int
+	status              int
 }
 
 // configRequest 是 /config 接口入参
 type configRequest struct {
-	BaseURL	string	`json:"baseURL"`
-	APIKey	string	`json:"apiKey"`
-	Model	string	`json:"model"`
+	BaseURL string `json:"baseURL"`
+	APIKey  string `json:"apiKey"`
+	Model   string `json:"model"`
 }
 
 // configResponse 是 /config 接口出参，不返回 apiKey
 type configResponse struct {
-	BaseURL	string	`json:"baseURL"`
-	Model	string	`json:"model"`
-	HasKey	bool	`json:"hasKey"`
+	BaseURL string `json:"baseURL"`
+	Model   string `json:"model"`
+	HasKey  bool   `json:"hasKey"`
 }
 
 // Flush 转发给内层 ResponseWriter，否则流式推送会被中间件这层缓冲住
@@ -146,10 +146,55 @@ func configHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	json.NewEncoder(w).Encode(configResponse{
-		BaseURL:	c.BaseURL(),
-		Model:		c.Model(),
-		HasKey:		c.HasKey(),
+		BaseURL: c.BaseURL(),
+		Model:   c.Model(),
+		HasKey:  c.HasKey(),
 	})
+}
+
+// buildCandidate 校验请求并构造候选客户端，不涉及全局状态
+// apiKey 留空时，baseURL 未修改并且已有客户端则沿用，否则拒绝（避免伪造请求获取apiKey）
+func buildCandidate(req configRequest) (*llm.Client, error) {
+	if req.BaseURL == "" || req.Model == "" {
+		return nil, errors.New("baseURL and model are required")
+	}
+	apiKey := req.APIKey
+	if apiKey == "" {
+		llmMu.Lock()
+		c := llmClient
+		llmMu.Unlock()
+		if c == nil || !c.HasKey() {
+			return nil, errors.New("apiKey is required")
+		}
+		normalize := func(u string) string { return strings.TrimSuffix(u, "/") }
+		if normalize(req.BaseURL) != normalize(c.BaseURL()) {
+			return nil, errors.New("apiKey is required when baseURL changes")
+		}
+		apiKey = c.APIKey()
+	}
+	return llm.NewClient(req.BaseURL, apiKey, req.Model), nil
+}
+
+// verifyHandler 用表单值构造候选客户端并探测连通性，不替换状态
+// 与保存共用一套校验，保证二者接口一致
+func verifyHandler(w http.ResponseWriter, r *http.Request) {
+	var req configRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	candidate, err := buildCandidate(req)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := candidate.Verify(r.Context()); err != nil {
+		log.Printf("config: verify: %v", err)
+		http.Error(w, "verify failed: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 }
 
 // setConfigHandler 接收浏览器提交的配置并且热替换 客户端
@@ -160,34 +205,22 @@ func setConfigHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
-	if req.BaseURL == "" || req.Model == "" {
-		http.Error(w, "baseURL and model are required", http.StatusBadRequest)
+
+	candidate, err := buildCandidate(req)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
-	// apiKey 留空表示沿用当前已设置的密钥（换 model/baseURL 不必重输 key）
-	// 修改 url 必须修改 apiKey 否则可以伪造配置请求获取 apiKey
-	apiKey := req.APIKey
-	if apiKey == "" {
-		llmMu.Lock()
-		c := llmClient
-		llmMu.Unlock()
-		if c == nil || !c.HasKey() {
-			http.Error(w, "apiKey is required", http.StatusBadRequest)
-			return
-		}
-		normalize := func(u string) string { return strings.TrimSuffix(u, "/") }
-		if normalize(req.BaseURL) != normalize(c.BaseURL()) {
-			http.Error(w, "apiKey is required when baseURL changes", http.StatusBadRequest)
-			return
-		}
-		apiKey = c.APIKey()
+	// 保存前先探测，验证不过的配置不保存生效
+	if err := candidate.Verify(r.Context()); err != nil {
+		log.Printf("config: verify: %v", err)
+		http.Error(w, "verify failed: "+err.Error(), http.StatusBadRequest)
+		return
 	}
 
-	newClient := llm.NewClient(req.BaseURL, apiKey, req.Model)
-
 	llmMu.Lock()
-	llmClient = newClient
+	llmClient = candidate
 	llmMu.Unlock()
 
 	log.Printf("config: llm client replaced (model=%s baseURL=%s)", req.Model, req.BaseURL)
@@ -231,6 +264,7 @@ func main() {
 	mux.Handle("/chat", withLogging(http.HandlerFunc(chatHandler)))
 	mux.Handle("GET /config", withLogging(http.HandlerFunc(configHandler)))
 	mux.Handle("POST /config", withLogging(http.HandlerFunc(setConfigHandler)))
+	mux.Handle("POST /config/verify", withLogging(http.HandlerFunc(verifyHandler)))
 
 	addr := "127.0.0.1:8080"
 	log.Printf("HTTP server listening on %s", addr)

@@ -9,6 +9,14 @@ const STATUS_TEXT = {
   503: '服务未配置，请先在设置中保存配置',
 };
 
+// 服务端已知错误文本的中文映射，未命中的回退到原始文本
+const MSG_TEXT = {
+  'apiKey is required when baseURL changes': "URL 已修改，请重新输入密钥",
+  'apiKey is required': '请输入密钥',
+  'baseURL and model are required': '请填写 Base URL 和 Model',
+  'invalid request body': '请求无效',
+}
+
 // mountConfig 把配置表单渲染进 root 容器并绑定交互
 export async function mountConfig(root) {
   root.innerHTML = `
@@ -45,8 +53,11 @@ export async function mountConfig(root) {
 
   // friendlyError 把失败响应转成中文提示
   async function friendlyError(resp) {
-    await resp.text(); // 消费掉响应体，保持连接复用
-    return STATUS_TEXT[resp.status] || `操作失败 (${resp.status})`;
+    const raw = await resp.text();
+    if (raw.startsWith('verify failed: ')) {
+      return '验证失败： ' + raw.slice('verify failed: '.length);
+    }
+    return MSG_TEXT[raw] || STATUS_TEXT[resp.status] || raw
   }
 
   // 回填当前配置；key 不回显，只提示是否已设置
@@ -83,41 +94,25 @@ export async function mountConfig(root) {
     setMsg(await friendlyError(resp), false);
   });
 
-  // 测试连接：POST /chat 发一条 ping，读到 [DONE] 即连通。
-  // 注意这条消息会进入服务端会话历史，属于已知取舍。
+  // 测试连接：把表单值发给 /config/verify 做真实探测，不改动服务端配置。
+  // 与保存共用同一套校验，两个按钮口径一致。
   root.querySelector('#cfg-test').addEventListener('click', async () => {
-    setMsg('测试中…', true);
+    setMsg('验证中…', true);
     let resp;
     try {
-      resp = await fetch('/chat', {
+      resp = await fetch('/config/verify', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: 'ping' }),
+        body: JSON.stringify({
+          baseURL: base.value.trim(),
+          apiKey: key.value.trim(),
+          model: model.value.trim(),
+        }),
       });
     } catch {
       setMsg('无法连接服务', false);
       return;
     }
-    if (!resp.ok) {
-      setMsg(await friendlyError(resp), false);
-      return;
-    }
-    // 读流直到 [DONE]（成功）或 [ERROR]（失败）
-    const reader = resp.body.getReader();
-    const dec = new TextDecoder();
-    let buf = '';
-    let ok = false;
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buf += dec.decode(value, { stream: true });
-      const frames = buf.split('\n\n');
-      buf = frames.pop();
-      for (const f of frames) {
-        const d = f.startsWith('data: ') ? f.slice(6) : '';
-        if (d === '[DONE]') ok = true;
-      }
-    }
-    setMsg(ok ? '连接正常 ✓' : '连接中断或服务端报错', ok);
+    setMsg(resp.ok ? '配置有效 ✓' : await friendlyError(resp), resp.ok);
   });
 }
