@@ -11,10 +11,15 @@ const STATUS_TEXT = {
 
 // 服务端已知错误文本的中文映射，未命中的回退到原始文本
 const MSG_TEXT = {
-  'apiKey is required when baseURL changes': "URL 已修改，请重新输入密钥",
+  'apiKey is required when baseURL changes': 'URL 已修改，请重新输入密钥',
   'apiKey is required': '请输入密钥',
   'baseURL and model are required': '请填写 Base URL 和 Model',
   'invalid request body': '请求无效',
+  'upstream rejected config: check baseURL, key and model': '上游拒绝了该配置，请检查 URL、密钥与模型名',
+  'cannot reach upstream, try again later': '无法连接上游服务，请稍后再试',
+  'upstream server error, try again later': '上游服务出错，请稍后再试',
+  'baseURL is not an OpenAI compatible chat endpoint': '该 URL 不是 OpenAI 兼容的对话端点',
+  'config changed concurrently, please retry': '配置刚被其他操作修改，请重试',
 }
 
 // mountConfig 把配置表单渲染进 root 容器并绑定交互
@@ -51,13 +56,14 @@ export async function mountConfig(root) {
     status.style.color = ok ? '#16a34a' : '#dc2626';
   }
 
-  // friendlyError 把失败响应转成中文提示
+  // friendlyError 把失败响应转成中文提示。
+  // http.Error 会在文本末尾追加换行，必须 trim 才能命中映射表
   async function friendlyError(resp) {
-    const raw = await resp.text();
-    if (raw.startsWith('verify failed: ')) {
-      return '验证失败： ' + raw.slice('verify failed: '.length);
+    const text = (await resp.text()).trim();
+    if (text.startsWith('verify failed')) {
+      return '验证失败';
     }
-    return MSG_TEXT[raw] || STATUS_TEXT[resp.status] || raw
+    return MSG_TEXT[text] || STATUS_TEXT[resp.status] || text
   }
 
   // 回填当前配置；key 不回显，只提示是否已设置

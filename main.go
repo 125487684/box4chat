@@ -152,25 +152,54 @@ func configHandler(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// buildCandidate 校验请求并构造候选客户端，不涉及全局状态
-// apiKey 留空时，baseURL 未修改并且已有客户端则沿用，否则拒绝（避免伪造请求获取apiKey）
-func buildCandidate(req configRequest) (*llm.Client, error) {
+// clientSnapshot 在锁内读取当前客户端引用
+func clientSnapshot() *llm.Client {
+	llmMu.Lock()
+	defer llmMu.Unlock()
+	return llmClient
+}
+
+// respondVerifyError 把探测错误按类别呈现：完整详情只进日志，
+// 对外仅给粗粒度文案。上游 4xx 属配置问题（400），其余属环境问题（5xx）。
+func respondVerifyError(w http.ResponseWriter, err error) {
+	log.Printf("config: verify: %v", err)
+
+	var ve *llm.VerifyError
+	if !errors.As(err, &ve) {
+		http.Error(w, "verify failed", http.StatusInternalServerError)
+		return
+	}
+	switch ve.Kind {
+	case llm.KindUpstream:
+		if ve.Status >= 400 && ve.Status < 500 {
+			http.Error(w, "upstream rejected config: check baseURL, key and model", http.StatusBadRequest)
+		} else {
+			http.Error(w, "upstream server error, try again later", http.StatusBadGateway)
+		}
+	case llm.KindNetwork:
+		http.Error(w, "cannot reach upstream, try again later", http.StatusServiceUnavailable)
+	case llm.KindMalformed:
+		http.Error(w, "baseURL is not an OpenAI compatible chat endpoint", http.StatusBadRequest)
+	}
+}
+
+// buildCandidate 基于基线客户端校验请求并构造候选客户端。
+// apiKey 留空时，baseURL 相对基线未变且基线有 key 则沿用，否则拒绝
+// （避免伪造请求把存量 key 投递到任意地址）。
+func buildCandidate(req configRequest, base *llm.Client) (*llm.Client, error) {
 	if req.BaseURL == "" || req.Model == "" {
 		return nil, errors.New("baseURL and model are required")
 	}
 	apiKey := req.APIKey
 	if apiKey == "" {
-		llmMu.Lock()
-		c := llmClient
-		llmMu.Unlock()
-		if c == nil || !c.HasKey() {
+		if base == nil || !base.HasKey() {
 			return nil, errors.New("apiKey is required")
 		}
 		normalize := func(u string) string { return strings.TrimSuffix(u, "/") }
-		if normalize(req.BaseURL) != normalize(c.BaseURL()) {
+		if normalize(req.BaseURL) != normalize(base.BaseURL()) {
 			return nil, errors.New("apiKey is required when baseURL changes")
 		}
-		apiKey = c.APIKey()
+		apiKey = base.APIKey()
 	}
 	return llm.NewClient(req.BaseURL, apiKey, req.Model), nil
 }
@@ -183,14 +212,13 @@ func verifyHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid request body", http.StatusBadRequest)
 		return
 	}
-	candidate, err := buildCandidate(req)
+	candidate, err := buildCandidate(req, clientSnapshot())
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	if err := candidate.Verify(r.Context()); err != nil {
-		log.Printf("config: verify: %v", err)
-		http.Error(w, "verify failed: "+err.Error(), http.StatusBadRequest)
+		respondVerifyError(w, err)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -206,7 +234,8 @@ func setConfigHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	candidate, err := buildCandidate(req)
+	base := clientSnapshot()
+	candidate, err := buildCandidate(req, base)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -214,12 +243,16 @@ func setConfigHandler(w http.ResponseWriter, r *http.Request) {
 
 	// 保存前先探测，验证不过的配置不保存生效
 	if err := candidate.Verify(r.Context()); err != nil {
-		log.Printf("config: verify: %v", err)
-		http.Error(w, "verify failed: "+err.Error(), http.StatusBadRequest)
+		respondVerifyError(w, err)
 		return
 	}
 
 	llmMu.Lock()
+	if llmClient != base { // 探测期间基线被并发请求替换过，拒绝覆盖（CAS）
+		llmMu.Unlock()
+		http.Error(w, "config changed concurrently, please retry", http.StatusConflict)
+		return
+	}
 	llmClient = candidate
 	llmMu.Unlock()
 
