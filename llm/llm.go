@@ -16,10 +16,11 @@ import (
 // Client 是 OpenAI 兼容对话服务的客户端。
 // baseURL/model 由调用方注入，客户端不绑定任何厂商。
 type Client struct {
-	baseURL string
-	apiKey  string
-	model   string
-	http    *http.Client
+	baseURL       string
+	apiKey        string
+	model         string
+	http          *http.Client
+	verifyTimeout time.Duration // verify 的探测超时
 }
 
 // NewClient 创建对话客户端，baseURL 指到 OpenAI 兼容服务的版本前缀
@@ -39,6 +40,7 @@ func NewClient(baseURL, apiKey, model string) *Client {
 				IdleConnTimeout:       90 * time.Second,                                     // 空闲连接池回收
 			},
 		},
+		verifyTimeout: 10 * time.Second,
 	}
 }
 
@@ -180,7 +182,7 @@ func (e *VerifyError) Error() string {
 // Verify 发送一个 max_tokens=1 的最小请求，验证端点连通性和凭证有效性。
 // 带 10s 超时，只读不产生任何状态变更。
 func (c *Client) Verify(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, c.verifyTimeout)
 	defer cancel()
 
 	body, err := json.Marshal(request{
