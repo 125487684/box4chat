@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/rand"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,14 +23,26 @@ import (
 var webFS embed.FS
 
 var (
-	llmMu       sync.Mutex
-	chatHistory = &chat.History{}
-	llmClient   *llm.Client
+	llmMu sync.Mutex
+	// chatHistory = &chat.History{}
+	chatSessions = &chat.Sessions{}
+	llmClient    *llm.Client
 )
 
 // chatRequest 是 /chat 接口的入参
 type chatRequest struct {
-	Message string `json:"message"`
+	Message   string `json:"message"`
+	SessionID string `json:"sessionId,omitempty"` // 不带则由服务端新建
+}
+
+// newSessionID 生成 16 字符十六进制随机会话 id
+func newSessionID() string {
+	b := make([]byte, 8)
+	if _, err := rand.Read(b); err != nil {
+		// 加密随机源失败，使用纳秒时间戳保证唯一
+		return fmt.Sprintf("%x", time.Now().UnixNano())
+	}
+	return hex.EncodeToString(b)
 }
 
 // deltaEvent 是 /chat 下行 SSE 事件的负载
@@ -95,6 +109,13 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 请求不带 id， 新建
+	id := req.SessionID
+	if id == "" {
+		id = newSessionID()
+	}
+	hist := chatSessions.Get(id)
+
 	// 取引用加锁读：客户端可能被 /config 热替换，nil 表示尚未配置
 	llmMu.Lock()
 	client := llmClient
@@ -104,8 +125,8 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	snapshot := chatHistory.AddUser(req.Message)
-	log.Printf("chat: received %q (history=%d)", req.Message, len(snapshot))
+	snapshot := hist.AddUser(req.Message)
+	log.Printf("chat[%s]: received %q (history=%d)", id, req.Message, len(snapshot))
 
 	flusher, ok := w.(http.Flusher) // 类型断言，这层 w 支持即时推送吗
 	if !ok {
@@ -114,6 +135,7 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("X-Session-id", id) // 元信息走响应头，不污染 SSE 事件流
 
 	reply, err := client.ChatStream(r.Context(), snapshot, func(delta string) {
 		if ev, err := json.Marshal(deltaEvent{Delta: delta}); err == nil {
@@ -130,8 +152,8 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 	fmt.Fprint(w, "data: [DONE]\n\n")
 	flusher.Flush()
 
-	chatHistory.AddAssistant(reply)
-	log.Printf("chat: history: %s", chatHistory.JSON())
+	hist.AddAssistant(reply)
+	log.Printf("chat[%s]: history: %s", id, hist.JSON())
 }
 
 // configHandler 返回当前模型服务配置

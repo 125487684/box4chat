@@ -59,3 +59,20 @@ body {
   color: #fff;
   cursor: pointer;
 }
+
+.topbar {
+  display:flex;
+  justify-content:flex-end;
+  padding: 6px 12px;
+  background:#fff;
+  border-bottom: 1px solid #eee;
+}
+
+.topbar button {
+  padding: 4px 12px;
+  border: 1px solid #ccc;
+  border-radius: 6px;
+  background: #fff;
+  cursor: pointer;
+  font-size: 13px;
+}
