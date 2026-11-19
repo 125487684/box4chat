@@ -6,27 +6,30 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"flag"
 	"fmt"
 	"io/fs"
 	"log"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/125487684/box4chat/chat"
 	"github.com/125487684/box4chat/llm"
+	"github.com/125487684/box4chat/store"
 )
 
 //go:embed web
 var webFS embed.FS
 
 var (
-	llmMu sync.Mutex
-	// chatHistory = &chat.History{}
-	chatSessions = &chat.Sessions{}
+	llmMu        sync.Mutex
+	chatSessions *chat.Sessions // main 中初始化
 	llmClient    *llm.Client
+	appStore	 *store.Store
 )
 
 // chatRequest 是 /chat 接口的入参
@@ -126,6 +129,9 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	snapshot := hist.AddUser(req.Message)
+	if err := chatSessions.SaveMessage(id, llm.Message{Role: "user", Content: req.Message}); err != nil {
+		log.Printf("chat[%s]: save user msg: %v", id, err) // 保存失败时只打印日志
+	}
 	log.Printf("chat[%s]: received %q (history=%d)", id, req.Message, len(snapshot))
 
 	flusher, ok := w.(http.Flusher) // 类型断言，这层 w 支持即时推送吗
@@ -153,6 +159,9 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 	flusher.Flush()
 
 	hist.AddAssistant(reply)
+	if err := chatSessions.SaveMessage(id, llm.Message{Role: "assistant", Content: reply}); err != nil {
+		log.Printf("chat[%s]: save assistant msg: %v", id, err)
+	}
 	log.Printf("chat[%s]: history: %s", id, hist.JSON())
 }
 
@@ -278,6 +287,13 @@ func setConfigHandler(w http.ResponseWriter, r *http.Request) {
 	llmClient = candidate
 	llmMu.Unlock()
 
+	if err := appStore.SetConfig("baseURL", req.BaseURL); err != nil {
+		log.Printf("config: save baseURL: %v", err)
+	}
+	if err := appStore.SetConfig("model", req.Model); err != nil {
+		log.Printf("config: save model: %v", err)
+	}
+
 	log.Printf("config: llm client replaced (model=%s baseURL=%s)", req.Model, req.BaseURL)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
@@ -285,16 +301,26 @@ func setConfigHandler(w http.ResponseWriter, r *http.Request) {
 
 // loadLLMConfig 从环境变量读取模型服务配置并构造客户端。
 // 默认值只是当前便利，换厂商时设置对应变量即可，无需改代码。
-func loadLLMConfig() (*llm.Client, error) {
+func loadLLMConfig(st *store.Store) (*llm.Client, error) {
 	apiKey := os.Getenv("LLM_API_KEY")
-	if apiKey == "" {
-		return nil, errors.New("LLM_API_KEY not set")
-	}
 	baseURL := os.Getenv("LLM_BASE_URL")
+	model := os.Getenv("LLM_MODEL")
+
+	// 环境变量 > 库中保存的配置 > 默认值
+	if st != nil {
+		if baseURL == "" {
+			baseURL, _ = st.Config("baseURL")
+		}
+		if model == "" {
+			model, _ = st.Config("model")
+		}
+	}
 	if baseURL == "" {
 		baseURL = "https://ark.cn-beijing.volces.com/api/coding/v3"
 	}
-	model := os.Getenv("LLM_MODEL")
+	if apiKey == "" {
+		return nil, errors.New("LLM_API_KEY not set")
+	}
 	if model == "" {
 		model = "ark-code-latest"
 	}
@@ -302,12 +328,28 @@ func loadLLMConfig() (*llm.Client, error) {
 }
 
 func main() {
-	var err error
-	if llmClient, err = loadLLMConfig(); err != nil {
-		// 环境变量缺失不阻断启动：允许纯靠页面配置（热替换路径）
-		log.Printf("startup: %v (可在页面“模型设置”中配置)", err)
+
+	// 数据目录： 默认跟随系统约定（Windows：%APPDATA%\box4chat）,可使用 -data 指定新目录
+	defaultDir, _ := os.UserConfigDir()
+	dataDir := flag.String("data", filepath.Join(defaultDir, "box4chat"), "数据目录")
+	flag.Parse()
+	if err := os.MkdirAll(*dataDir, 0o755); err != nil {
+		log.Fatal(err)
+	}
+
+	st, err := store.Open(filepath.Join(*dataDir, "box4chat.db"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer st.Close()
+	appStore = st
+
+	if llmClient, err = loadLLMConfig(st); err != nil {
+		log.Printf("startup: %v", err)
 		llmClient = nil
 	}
+
+	chatSessions = chat.NewSessions(st)
 
 	webRoot, err := fs.Sub(webFS, "web")
 	if err != nil {

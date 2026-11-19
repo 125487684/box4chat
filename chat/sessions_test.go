@@ -1,8 +1,12 @@
 package chat
 
 import (
+	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/125487684/box4chat/llm"
+	"github.com/125487684/box4chat/store"
 )
 
 // TestGetCreatesOnFirstAccess 首次访问创建空会话，再次访问返回同一个
@@ -61,5 +65,23 @@ func TestConcurrentGet(t *testing.T) {
 	}
 	if s.Count() != 1 {
 		t.Errorf("Count = %d, want 1", s.Count())
+	}
+}
+
+// TestGetRestoresFromStore store 有历史时，新会话对象应该有旧消息
+func TestGetRestoresFromStore(t *testing.T) {
+	st, err := store.Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	if err := st.SaveMessage("s1", llm.Message{Role: "user", Content: "old"}); err != nil {
+		t.Fatal(err)
+	}
+
+	s := NewSessions(st)
+	h := s.Get("s1")
+	if len(h.messages) != 1 || h.messages[0].Content != "old" {
+		t.Errorf("restored %d messages, want 1 with old", len(h.messages))
 	}
 }
