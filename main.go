@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/rand"
 	"embed"
 	"encoding/hex"
@@ -12,6 +13,7 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -365,7 +367,27 @@ func main() {
 
 	addr := "127.0.0.1:8080"
 	log.Printf("HTTP server listening on %s", addr)
-	if err := http.ListenAndServe(addr, mux); nil != err {
-		log.Fatal(err)
+	srv := &http.Server{Addr: addr, Handler: mux}
+
+	// Ctrl+C / SIGTERM → context 取消（信号不再走默认的"立即终止"）
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer stop()
+
+	// 监听放到 goroutine 里，主流程等待信号
+	go func() {
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Fatalf("listen: %v", err)
+		}
+	}()
+
+	<-ctx.Done() // 阻塞，直到收到关闭信号
+	log.Printf("shutting down")
+
+	// 给在途请求最多 10 秒收尾（流式回复可能还要写一会儿）
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutdownCtx); err != nil {
+		log.Printf("shutdown: %v", err)
 	}
+	// main 返回 → defer st.Close() 执行 → 数据库正常关闭
 }
