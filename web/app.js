@@ -14,6 +14,51 @@ function setSessionId(id) {
   history.replaceState(null, '', id ? '#s=' + id : location.pathname);
 }
 
+// renderSessionList 拉取会话列表渲染，当前会话高亮
+async function renderSessionList() {
+  const resp = await fetch('/sessions');
+  if (!resp.ok) return;
+  const list = await resp.json();
+  const box = document.getElementById('sessions');
+  box.innerHTML = '';  // 清空重建，无注入面
+  const cur = currentSessionId();
+  for (const s of list) {
+    const item = document.createElement('div');
+    item.className = 'sess-item' + (s.id === cur ? ' active' : '');
+    item.dataset.id = s.id;
+
+    const title = document.createElement('span');
+    title.className = 'title';
+    title.textContent = s.title || '(无标题)';
+
+    const meta = document.createElement('span');
+    meta.className = 'meta';
+    meta.textContent = new Date(s.createdAt * 1000).toLocaleString() + ' · ' + s.msgCount + ' 条';
+
+    item.append(title, meta);
+    item.addEventListener('click', () => loadSession(s.id));
+    box.appendChild(item);
+  }
+}
+
+// loadSession 切换指定会话，渲染历史消息
+async function loadSession(id) {
+  setSessionId(id);
+  const resp = await fetch('/sessions/' + id);
+  if (!resp.ok) return;
+  renderMessages(await resp.json());
+  renderSessionList(); // 重绘以更新高亮
+}
+
+// renderMessages 用历史消息重绘聊天区
+function renderMessages(msgs) {
+  log.innerHTML = '';
+  for (const m of msgs) {
+    append(m.role).textContent = m.content;
+  }
+  log.scrollTop = log.scrollHeight;
+}
+
 // 新会话：清 hash 和气泡，下次发消息服务端自动分配新 ID
 document.getElementById('new-session').addEventListener('click', () => {
   setSessionId('');
@@ -71,6 +116,13 @@ form.addEventListener('submit', async (e) => {
       log.scrollTop = log.scrollHeight;            // 跟随滚动
     }
   }
+  renderSessionList();
 });
+
+renderSessionList();
+if (currentSessionId()) {
+  // 刷新页面时回复当前会话的消息显示
+  loadSession(currentSessionId());
+}
 
 mountConfig(document.getElementById('config-root'));

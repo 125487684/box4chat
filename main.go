@@ -31,7 +31,7 @@ var (
 	llmMu        sync.Mutex
 	chatSessions *chat.Sessions // main 中初始化
 	llmClient    *llm.Client
-	appStore	 *store.Store
+	appStore     *store.Store
 )
 
 // chatRequest 是 /chat 接口的入参
@@ -258,6 +258,37 @@ func verifyHandler(w http.ResponseWriter, r *http.Request) {
 	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 }
 
+// sessionsHandler 返回全部会话列表
+func sessionsHandler(w http.ResponseWriter, r *http.Request) {
+	list, err := appStore.ListSessions()
+	if err != nil {
+		log.Printf("sessions: list: %v", err)
+		http.Error(w, "load sessions failed", http.StatusInternalServerError)
+		return
+	}
+	if list == nil {
+		list = []store.SessionInfo{} // 空列表序列化为 [] 而非 null
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	json.NewEncoder(w).Encode(list)
+}
+
+// sessionMessagesHandler 返回指定会话的全部消息
+func sessionMessagesHandler(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	msgs, err := appStore.LoadSession(id)
+	if err != nil {
+		log.Printf("sessions: load %s: %v", id, err)
+		http.Error(w, "load messages failed", http.StatusInternalServerError)
+		return
+	}
+	if msgs == nil {
+		msgs = []llm.Message{}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	json.NewEncoder(w).Encode(msgs)
+}
+
 // setConfigHandler 接收浏览器提交的配置并且热替换 客户端
 // 在途请求旧客户端跑，新请求使用新客户端
 func setConfigHandler(w http.ResponseWriter, r *http.Request) {
@@ -364,6 +395,8 @@ func main() {
 	mux.Handle("GET /config", withLogging(http.HandlerFunc(configHandler)))
 	mux.Handle("POST /config", withLogging(http.HandlerFunc(setConfigHandler)))
 	mux.Handle("POST /config/verify", withLogging(http.HandlerFunc(verifyHandler)))
+	mux.Handle("GET /sessions", withLogging(http.HandlerFunc(sessionsHandler)))
+	mux.Handle("GET /sessions/{id}", withLogging(http.HandlerFunc(sessionMessagesHandler)))
 
 	addr := "127.0.0.1:8080"
 	log.Printf("HTTP server listening on %s", addr)

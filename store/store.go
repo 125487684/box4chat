@@ -119,6 +119,41 @@ func (s *Store) LoadSession(id string) ([]llm.Message, error) {
 	return msgs, rows.Err()
 }
 
+// SessionInfo 是会话列表项的元信息
+type SessionInfo struct {
+	ID        string `json:"id"`
+	CreatedAt int64  `json:"createdAt"`
+	Title     string `json:"title"` // 一般使用首条用户信息
+	MsgCount  int    `json:"msgCount"`
+}
+
+// ListSessions 按创建时间倒序返回全部会话
+// 标题使用会话的首条用户消息，条数由 JOIN 统计
+func (s *Store) ListSessions() ([]SessionInfo, error) {
+	rows, err := s.db.Query(`
+		SELECT c.id, c.created_at, COUNT(m.seq),
+			COALESCE((SELECT content FROM messages
+				WHERE conversation_id = c.id AND role = 'user' ORDER BY seq LIMIT 1), '')
+		FROM conversations c
+		LEFT JOIN messages m ON m.conversation_id = c.id
+		GROUP BY c.id
+		ORDER BY c.created_at DESC`)
+	if err != nil {
+		return nil, fmt.Errorf("query sessions: %w", err)
+	}
+	defer rows.Close()
+
+	var list []SessionInfo
+	for rows.Next() {
+		var si SessionInfo
+		if err := rows.Scan(&si.ID, &si.CreatedAt, &si.MsgCount, &si.Title); err != nil {
+			return nil, fmt.Errorf("scan session: %w", err)
+		}
+		list = append(list, si)
+	}
+	return list, rows.Err()
+}
+
 // SetConfig 写入一条配置
 func (s *Store) SetConfig(key, value string) error {
 	res, err := s.db.Exec(`UPDATE config SET v = ? WHERE k = ?`, value, key)
