@@ -21,10 +21,14 @@ type Store struct {
 // DSN 里的 _pragma 让每个连接自动开启外键约束——database/sql 用连接池，
 // PRAGMA 必须随连接建立而不是事后执行，否则部分连接会漏开。
 func Open(path string) (*Store, error) {
-	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)")
+	// busy_timeout：写锁被占时等待而非立即报 SQLITE_BUSY（毫秒）
+	// MaxOpenConns(1)：整个应用串行化访问。SQLite 是单写者模型，
+	// 多连接并发写只会互相锁死等待；单连接队列反而简单可靠
+	db, err := sql.Open("sqlite", "file:"+path+"?_pragma=foreign_keys(1)&_pragma=busy_timeout(5000)")
 	if err != nil {
 		return nil, fmt.Errorf("open db: %w", err)
 	}
+	db.SetMaxOpenConns(1)
 	s := &Store{db: db}
 	if err := s.migrate(); err != nil {
 		db.Close()
