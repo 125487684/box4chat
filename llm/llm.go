@@ -45,45 +45,123 @@ func NewClient(baseURL, apiKey, model string) *Client {
 }
 
 // Message 是聊天消息的最小单元，Role 为 user/assistant。
-// 多轮对话就是这二者交替的列表。
+// 多轮对话是 user/assistant 交替的列表；工具调用追加 assistant(tool_calls)
+// 与 tool(结果) 两种形态。
 type Message struct {
-	Role    string `json:"role"`
-	Content string `json:"content"`
+	Role       string     `json:"role"`
+	Content    string     `json:"content"`
+	ToolCalls  []ToolCall `json:"tool_calls,omitempty"`   // assistant：模型请求的工具调用
+	ToolCallID string     `json:"tool_call_id,omitempty"` // tool：本结果对应的调用 id
+}
+
+// Tool 是发送给模型的工具声明
+type Tool struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Parameters  string `json:"parameters"` // 参数 JSON schema 原始串，协议层不解析
+}
+
+// ToolCall 一次工具调用，由流式碎片按 index 聚合而成
+type ToolCall struct {
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"` // 原始参数 JSON 串，由执行方解析
+}
+
+// MarshalJSON 输出协议要求的形状：
+// {"id":"...","type":"function","function":{"name":"...","arguments":"..."}}
+// 入站解析（流式碎片）和出站编组（回喂消息）使用同一类型，形状以此方法对齐协议。
+func (tc ToolCall) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		ID       string `json:"id"`
+		Type     string `json:"type"`
+		Function struct {
+			Name      string `json:"name"`
+			Arguments string `json:"arguments"`
+		} `json:"function"`
+	}{
+		ID:   tc.ID,
+		Type: "function",
+		Function: struct {
+			Name      string `json:"name"`
+			Arguments string `json:"arguments"`
+		}{Name: tc.Name, Arguments: tc.Arguments},
+	})
 }
 
 // request 对应 chat/completions 的请求体
 type request struct {
-	Model     string    `json:"model"`
-	Messages  []Message `json:"messages"`
-	Stream    bool      `json:"stream,omitempty"`     // omitempty: false 时不出现在 JSON 中
-	MaxTokens int       `json:"max_tokens,omitempty"` // omitempty：0 时不出现在 JSON 中
+	Model     string         `json:"model"`
+	Messages  []Message      `json:"messages"`
+	Stream    bool           `json:"stream,omitempty"`     // omitempty: false 时不出现在 JSON 中
+	MaxTokens int            `json:"max_tokens,omitempty"` // omitempty：0 时不出现在 JSON 中
+	Tools     []protocolTool `json:"tools,omitempty"`
+}
+
+// protocolTool 是协议格式的工具声明（type + function 包裹）
+type protocolTool struct {
+	Type     string   `json:"type"`
+	Function toolFunc `json:"function"`
+}
+
+type toolFunc struct {
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Parameters  json.RawMessage `json:"parameters"` // 原样转发，合法性由工具定义方保证
+}
+
+// toProtocolTools 将内部 Tool 列表转换为协议格式
+func toProtocolTools(tools []Tool) []protocolTool {
+	out := make([]protocolTool, 0, len(tools))
+	for _, t := range tools {
+		out = append(out, protocolTool{
+			Type:     "function",
+			Function: toolFunc{Name: t.Name, Description: t.Description, Parameters: json.RawMessage(t.Parameters)},
+		})
+	}
+	return out
 }
 
 // streamEvent 对应流式响应中单个事件的负载
 type streamEvent struct {
 	Choices []struct {
 		Delta struct {
-			Content string `json:"content"`
+			Content   string `json:"content"`
+			ToolCalls []struct {
+				Index    int    `json:"index"`
+				ID       string `json:"id"`
+				Function struct {
+					Name      string `json:"name"`
+					Arguments string `json:"arguments"`
+				} `json:"function"`
+			} `json:"tool_calls"`
 		} `json:"delta"`
+		FinishReason string `json:"finish_reason"`
 	} `json:"choices"`
 }
 
-// ChatStream 发送流式对话请求，每收到一段增量文本调用 onDelta，
-// 返回拼接后的完整回复。
-func (c *Client) ChatStream(ctx context.Context, messages []Message, onDelta func(string)) (string, error) {
-	var full strings.Builder
+// streamResult 是一次流式请求的聚合结果
+type streamResult struct {
+	Text      string     // 全部文本增量
+	ToolCalls []ToolCall // 按 index 顺序聚合的工具调用
+	Finish    string     // finish_reason：stop=正常结束，tool_calls=要求调工具
+}
 
-	err := c.postJSONStream(ctx, request{
-		Model:    c.model,
-		Messages: messages,
-		Stream:   true,
-	}, func(line []byte) error {
+// streamOnce 发送一次流式请求，聚合文本和工具调用碎片。
+// 文本增量实时交给 onDelta，工具调用碎片按 index 聚合。
+func (c *Client) streamOnce(ctx context.Context, req request, onDelta func(string)) (*streamResult, error) {
+	var text strings.Builder
+	pending := map[int]*ToolCall{} // index → 聚合中的调用
+	var order []int                // index 出现的顺序，保证结果有序
+	finish := ""
+
+	err := c.postJSONStream(ctx, req, func(line []byte) error {
 		s := string(line)
-		if !strings.HasPrefix(s, "data: ") { // SSE 协议，有效行以 data: 开头
-			return nil // 空行、注释等忽略
+		if !strings.HasPrefix(s, "data: ") {
+			return nil
 		}
 		s = strings.TrimPrefix(s, "data: ")
-		if s == "[DONE]" { // 结束标记
+		if s == "[DONE]" {
 			return nil
 		}
 
@@ -94,24 +172,102 @@ func (c *Client) ChatStream(ctx context.Context, messages []Message, onDelta fun
 		if len(ev.Choices) == 0 {
 			return nil
 		}
-		delta := ev.Choices[0].Delta.Content
-		if delta == "" {
-			return nil
+		choice := ev.Choices[0]
+		if choice.FinishReason != "" {
+			finish = choice.FinishReason
 		}
-		full.WriteString(delta) // 累计完整回复
-		onDelta(delta)          // 增量交给调用方
+		if choice.Delta.Content != "" {
+			text.WriteString(choice.Delta.Content)
+			onDelta(choice.Delta.Content)
+		}
+		for _, tc := range choice.Delta.ToolCalls {
+			p, ok := pending[tc.Index]
+			if !ok {
+				p = &ToolCall{}
+				pending[tc.Index] = p
+				order = append(order, tc.Index)
+			}
+			if tc.ID != "" {
+				p.ID = tc.ID
+			}
+			if tc.Function.Name != "" {
+				p.Name = tc.Function.Name
+			}
+			p.Arguments += tc.Function.Arguments // 碎片拼接——arguments 分多片到达
+		}
 		return nil
 	})
 	if err != nil {
-		return "", fmt.Errorf("llm stream: %w", err)
+		return nil, err
 	}
-	return full.String(), nil
+
+	res := &streamResult{Text: text.String(), Finish: finish}
+	for _, idx := range order {
+		res.ToolCalls = append(res.ToolCalls, *pending[idx])
+	}
+	return res, nil
 }
 
 // endpoint 返回完整的对话端点：baseURL 指到版本前缀（如 /v1），
 // 客户端按 OpenAI 兼容协议补全 /chat/completions
 func (c *Client) endpoint() string {
 	return strings.TrimSuffix(c.baseURL, "/") + "/chat/completions"
+}
+
+// ChatStream 发送流式对话请求（无工具），每收到一段增量文本调用 onDelta，
+// 返回拼接后的完整回复。
+func (c *Client) ChatStream(ctx context.Context, messages []Message, onDelta func(string)) (string, error) {
+	res, err := c.streamOnce(ctx, request{
+		Model:    c.model,
+		Messages: messages,
+		Stream:   true,
+	}, onDelta)
+	if err != nil {
+		return "", fmt.Errorf("llm stream: %w", err)
+	}
+	return res.Text, nil
+}
+
+// ChatWithTools 带工具的对话循环：模型可请求调用工具，执行结果回喂后继续，
+// 直到模型产出文本回答。maxRounds 防止模型无限要求调工具。
+func (c *Client) ChatWithTools(ctx context.Context, msgs []Message, tools []Tool,
+	exec func(ToolCall) (string, error), onDelta func(string)) (string, error) {
+
+	const maxRounds = 3
+	conv := make([]Message, 0, len(msgs)+4)
+	conv = append(conv, msgs...)
+
+	for round := 0; round < maxRounds; round++ {
+		res, err := c.streamOnce(ctx, request{
+			Model:    c.model,
+			Messages: conv,
+			Tools:    toProtocolTools(tools),
+			Stream:   true,
+		}, onDelta)
+		if err != nil {
+			return "", fmt.Errorf("llm stream: %w", err)
+		}
+
+		if res.Finish != "tool_calls" {
+			return res.Text, nil // 正常文本结束
+		}
+
+		// 协议要求：assistant(tool_calls) 先于 tool(结果) 入列
+		conv = append(conv, Message{Role: "assistant", ToolCalls: res.ToolCalls})
+		for _, call := range res.ToolCalls {
+			result, err := exec(call)
+			if err != nil {
+				// 执行失败不中断循环：把错误作为结果回喂，让模型自行处置
+				result = fmt.Sprintf(`{"error": %q}`, err.Error())
+			}
+			conv = append(conv, Message{
+				Role:       "tool",
+				Content:    result,
+				ToolCallID: call.ID,
+			})
+		}
+	}
+	return "", fmt.Errorf("tool call loop exceeded %d rounds", maxRounds)
 }
 
 // postJSONStream 向 Client 的端点发送 JSON POST 请求，不等待完整响应，

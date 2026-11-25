@@ -22,6 +22,7 @@ import (
 	"github.com/125487684/box4chat/chat"
 	"github.com/125487684/box4chat/llm"
 	"github.com/125487684/box4chat/store"
+	"github.com/125487684/box4chat/tools"
 )
 
 //go:embed web
@@ -32,6 +33,7 @@ var (
 	chatSessions *chat.Sessions // main 中初始化
 	llmClient    *llm.Client
 	appStore     *store.Store
+	toolRegistry *tools.Registry // main 中初始化
 )
 
 // chatRequest 是 /chat 接口的入参
@@ -145,12 +147,19 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Session-id", id) // 元信息走响应头，不污染 SSE 事件流
 
-	reply, err := client.ChatStream(r.Context(), snapshot, func(delta string) {
-		if ev, err := json.Marshal(deltaEvent{Delta: delta}); err == nil {
-			fmt.Fprintf(w, "data: %s\n\n", ev)
-		}
-		flusher.Flush()
-	})
+	reply, err := client.ChatWithTools(r.Context(), snapshot,
+		toolRegistry.Decls(), func(call llm.ToolCall) (string, error) {
+			log.Printf("chat[%s]: tool call: %s(%s)", id, call.Name, call.Arguments)
+			result, err := toolRegistry.Execute(call)
+			log.Printf("chat[%s]: tool result: %s (err=%v)", id, result, err)
+			return result, err
+		},
+		func(delta string) {
+			if ev, err := json.Marshal(deltaEvent{Delta: delta}); err == nil {
+				fmt.Fprintf(w, "data: %s\n\n", ev)
+			}
+			flusher.Flush()
+		})
 	if err != nil {
 		log.Printf("ChatStream: %v", err)
 		fmt.Fprint(w, "data: [ERROR]\n\n") // 以事件形式告知下游失败
@@ -383,6 +392,9 @@ func main() {
 	}
 
 	chatSessions = chat.NewSessions(st)
+
+	toolRegistry = tools.NewRegistry()
+	toolRegistry.Register(tools.Dice{})
 
 	webRoot, err := fs.Sub(webFS, "web")
 	if err != nil {

@@ -42,7 +42,8 @@ func TestMessageRoundTrip(t *testing.T) {
 		t.Fatalf("Loaded %d messages, want %d", len(got), len(want))
 	}
 	for i := range want {
-		if got[i] != want[i] {
+		// Message 含切片字段（ToolCalls），不可用 == 比较，逐字段断言
+		if got[i].Role != want[i].Role || got[i].Content != want[i].Content {
 			t.Errorf("got[%d] = %+v, want %+v", i, got[i], want[i])
 		}
 	}
