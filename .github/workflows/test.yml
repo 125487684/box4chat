@@ -1,0 +1,19 @@
+name: test
+
+on:            # 触发时机
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest   # 运行环境：GitHub 提供的 Linux 虚拟机
+    steps:
+      - uses: actions/checkout@v4        # 拉取仓库代码
+      - uses: actions/setup-go@v5        # 安装 Go（版本读 go.mod）
+        with:
+          go-version-file: go.mod
+          cache: true                    # 缓存依赖，加速后续运行
+      - run: go vet ./...
+      - run: go test ./... -race
+      - run: go build ./...
