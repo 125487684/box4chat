@@ -77,6 +77,15 @@ body {
   background: #fff;
 }
 
+.msg.tool-status {
+  background: none;
+  max-width: 100%;
+  padding: 2px 6px;
+  font-size: 12px;
+  color: #888;
+  font-style: italic;
+}
+
 .input {
   display: flex;
   gap: 8px;

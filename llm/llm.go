@@ -230,8 +230,9 @@ func (c *Client) ChatStream(ctx context.Context, messages []Message, onDelta fun
 
 // ChatWithTools 带工具的对话循环：模型可请求调用工具，执行结果回喂后继续，
 // 直到模型产出文本回答。maxRounds 防止模型无限要求调工具。
+// onDelta 接收文本增量，onStatus 接收状态时间
 func (c *Client) ChatWithTools(ctx context.Context, msgs []Message, tools []Tool,
-	exec func(ToolCall) (string, error), onDelta func(string)) (string, error) {
+	exec func(ToolCall) (string, error), onDelta func(string), onStatus func(string)) (string, error) {
 
 	const maxRounds = 3
 	conv := make([]Message, 0, len(msgs)+4)
@@ -255,6 +256,7 @@ func (c *Client) ChatWithTools(ctx context.Context, msgs []Message, tools []Tool
 		// 协议要求：assistant(tool_calls) 先于 tool(结果) 入列
 		conv = append(conv, Message{Role: "assistant", ToolCalls: res.ToolCalls})
 		for _, call := range res.ToolCalls {
+			onStatus("正在调用 " + call.Name + "...")
 			result, err := exec(call)
 			if err != nil {
 				// 执行失败不中断循环：把错误作为结果回喂，让模型自行处置
@@ -266,6 +268,7 @@ func (c *Client) ChatWithTools(ctx context.Context, msgs []Message, tools []Tool
 				ToolCallID: call.ID,
 			})
 		}
+		onStatus("调用完成，正在思考...")
 	}
 	return "", fmt.Errorf("tool call loop exceeded %d rounds", maxRounds)
 }

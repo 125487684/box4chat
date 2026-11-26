@@ -57,6 +57,11 @@ type deltaEvent struct {
 	Delta string `json:"delta"`
 }
 
+// statusEvent 是 /chat 下行的工具执行状态事件
+type statusEvent struct {
+	Status string `json:"status"`
+}
+
 // statusRecorder 包装 http.ResponseWriter，记录 handler 写入的状态码。
 // handler 只能向 w 写，不能从 w 读，想事后知道状态码必须在写入时截获。
 type statusRecorder struct {
@@ -156,6 +161,12 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 		},
 		func(delta string) {
 			if ev, err := json.Marshal(deltaEvent{Delta: delta}); err == nil {
+				fmt.Fprintf(w, "data: %s\n\n", ev)
+			}
+			flusher.Flush()
+		},
+		func(status string) {
+			if ev, err := json.Marshal(statusEvent{Status: status}); err == nil {
 				fmt.Fprintf(w, "data: %s\n\n", ev)
 			}
 			flusher.Flush()

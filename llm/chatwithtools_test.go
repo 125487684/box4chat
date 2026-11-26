@@ -78,6 +78,7 @@ func TestChatWithToolsTwoRounds(t *testing.T) {
 	c := NewClient(srv.URL, "fake-key", "fake-model")
 
 	var execCalls []ToolCall
+	var statuses []string
 	full, err := c.ChatWithTools(context.Background(),
 		[]Message{{Role: "user", Content: "掷个骰子"}},
 		[]Tool{{Name: "roll_dice", Description: "Tool-call event", Parameters: `{}`}},
@@ -86,6 +87,7 @@ func TestChatWithToolsTwoRounds(t *testing.T) {
 			return `{"result": 4}`, nil
 		},
 		func(string) {},
+		func(s string) { statuses = append(statuses, s) },
 	)
 	if err != nil {
 		t.Fatalf("ChatWithTools: %v", err)
@@ -102,6 +104,12 @@ func TestChatWithToolsTwoRounds(t *testing.T) {
 	}
 	if execCalls[0].Arguments != `{"sides":6}` {
 		t.Errorf("arguments = %q, want {\"sides\":6}（碎片拼接错误？）", execCalls[0].Arguments)
+	}
+
+	// 状态回调序列，调用前提示 + 完成提示
+	if len(statuses) != 2 || !strings.Contains(statuses[0], "roll_dice") ||
+		!strings.Contains(statuses[1], "正在思考") {
+		t.Errorf("statuses = %q, not as we want", statuses)
 	}
 
 	second := bodies[1]
@@ -133,6 +141,7 @@ func TestChatWithToolsLimit(t *testing.T) {
 		[]Tool{{Name: "t", Description: "t", Parameters: `{}`}},
 		func(ToolCall) (string, error) { return "x", nil },
 		func(string) {},
+		func(string) {},
 	)
 	if err == nil || !strings.Contains(err.Error(), "exceeded") {
 		t.Errorf("err = %v, want loop exceeded", err)
@@ -159,6 +168,7 @@ func TestChatWithToolsExecError(t *testing.T) {
 	full, err := c.ChatWithTools(context.Background(), nil,
 		[]Tool{{Name: "boom", Description: "always fails", Parameters: `{}`}},
 		func(ToolCall) (string, error) { return "", context.DeadlineExceeded },
+		func(string) {},
 		func(string) {},
 	)
 	if err != nil {

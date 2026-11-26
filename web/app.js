@@ -81,6 +81,7 @@ form.addEventListener('submit', async (e) => {
 
   append('user').textContent = message;
   const bubble = append('assistant');
+  const statusEl = append('assistant tool-status'); // 状态提示行（收到正文后移除）
 
   const resp = await fetch('/chat', {
     method: 'POST',
@@ -112,10 +113,17 @@ form.addEventListener('submit', async (e) => {
         bubble.textContent += '\n[出错，请查看服务端日志]';
         continue;
       }
-      bubble.textContent += JSON.parse(data).delta; // 对应后端 deltaEvent
-      log.scrollTop = log.scrollHeight;            // 跟随滚动
+      const obj = JSON.parse(data);
+      if (obj.status !== undefined) {
+        statusEl.textContent = obj.status;   // 状态事件：更新提示行
+      } else {
+        statusEl.remove();                   // 收到正文：移除状态提示
+        bubble.textContent += obj.delta;     // 对应后端 deltaEvent
+      }
+      log.scrollTop = log.scrollHeight;      // 跟随滚动
     }
   }
+  statusEl.remove(); // 边界清理：全程无正文时不残留提示行
   renderSessionList();
 });
 
