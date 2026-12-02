@@ -152,7 +152,12 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("X-Session-id", id) // 元信息走响应头，不污染 SSE 事件流
 
+	// 系统提示词
+	weekday := []string{"周日", "周一", "周二", "周三", "周四", "周五", "周六"}[int(time.Now().Weekday())]
+	systemPrompt := "你是 box4chat 的助手，回答简洁准确。回答时引用工具返回的结果，不要自行编造数据" +
+		"当前日期时间：" + time.Now().Format("2006-01-02 15:04") + " " + weekday + "。"
 	reply, err := client.ChatWithTools(r.Context(), snapshot,
+		systemPrompt,
 		toolRegistry.Decls(), func(call llm.ToolCall) (string, error) {
 			log.Printf("chat[%s]: tool call: %s(%s)", id, call.Name, call.Arguments)
 			result, err := toolRegistry.Execute(call)
@@ -406,6 +411,7 @@ func main() {
 
 	toolRegistry = tools.NewRegistry()
 	toolRegistry.Register(tools.Dice{})
+	toolRegistry.Register(tools.TimeNow{})
 
 	webRoot, err := fs.Sub(webFS, "web")
 	if err != nil {

@@ -231,11 +231,13 @@ func (c *Client) ChatStream(ctx context.Context, messages []Message, onDelta fun
 // ChatWithTools 带工具的对话循环：模型可请求调用工具，执行结果回喂后继续，
 // 直到模型产出文本回答。maxRounds 防止模型无限要求调工具。
 // onDelta 接收文本增量，onStatus 接收状态时间
-func (c *Client) ChatWithTools(ctx context.Context, msgs []Message, tools []Tool,
-	exec func(ToolCall) (string, error), onDelta func(string), onStatus func(string)) (string, error) {
+func (c *Client) ChatWithTools(ctx context.Context, msgs []Message, systemPrompt string,
+	tools []Tool, exec func(ToolCall) (string, error), onDelta func(string),
+	onStatus func(string)) (string, error) {
 
 	const maxRounds = 3
-	conv := make([]Message, 0, len(msgs)+4)
+	conv := make([]Message, 0, len(msgs)+5)
+	conv = append(conv, Message{Role: "system", Content: systemPrompt})
 	conv = append(conv, msgs...)
 
 	for round := 0; round < maxRounds; round++ {

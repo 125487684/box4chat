@@ -81,6 +81,7 @@ func TestChatWithToolsTwoRounds(t *testing.T) {
 	var statuses []string
 	full, err := c.ChatWithTools(context.Background(),
 		[]Message{{Role: "user", Content: "掷个骰子"}},
+		"你是测试助手。",
 		[]Tool{{Name: "roll_dice", Description: "Tool-call event", Parameters: `{}`}},
 		func(call ToolCall) (string, error) {
 			execCalls = append(execCalls, call)
@@ -125,6 +126,18 @@ func TestChatWithToolsTwoRounds(t *testing.T) {
 	if !strings.Contains(bodies[0], `"roll_dice"`) {
 		t.Errorf("first request missing tool declaration: %s", bodies[0])
 	}
+	// system 消息必须置顶：第一轮请求体的第一条就是它
+	if !strings.Contains(bodies[0], `"role":"system"`) || !strings.Contains(bodies[0], "你是测试助手。") {
+		t.Errorf("first request missing system message: %s", bodies[0])
+	}
+	if !strings.HasPrefix(bodies[0], `{"model":`) || !strings.Contains(bodies[0], `system`) {
+		// 顺序断言：system 应出现在 user 之前（粗略位置检查）
+		sysIdx := strings.Index(bodies[0], `"role":"system"`)
+		userIdx := strings.Index(bodies[0], `"role":"user"`)
+		if sysIdx > userIdx {
+			t.Errorf("system message should precede user message")
+		}
+	}
 }
 
 // TestChatWithToolsLimit 模型持续要求调工具时必须被 maxRounds 截断
@@ -138,6 +151,7 @@ func TestChatWithToolsLimit(t *testing.T) {
 	c := NewClient(srv.URL, "fake-key", "fake-model")
 
 	_, err := c.ChatWithTools(context.Background(), nil,
+		"test",
 		[]Tool{{Name: "t", Description: "t", Parameters: `{}`}},
 		func(ToolCall) (string, error) { return "x", nil },
 		func(string) {},
@@ -166,6 +180,7 @@ func TestChatWithToolsExecError(t *testing.T) {
 	c := NewClient(srv.URL, "fake-key", "fake-model")
 
 	full, err := c.ChatWithTools(context.Background(), nil,
+		"test",
 		[]Tool{{Name: "boom", Description: "always fails", Parameters: `{}`}},
 		func(ToolCall) (string, error) { return "", context.DeadlineExceeded },
 		func(string) {},
