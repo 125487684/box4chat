@@ -1,7 +1,7 @@
 package chat
 
 import (
-	"log"
+	"log/slog"
 	"sync"
 
 	"github.com/125487684/box4chat/llm"
@@ -35,7 +35,7 @@ func (s *Sessions) Get(id string) *History {
 		if s.store != nil {
 			msgs, err := s.store.LoadSession(id)
 			if err != nil {
-				log.Printf("sessions: load %s: %v", id, err) // 读失败降级为空会话，不阻塞
+				slog.Error("load session failed", "session", id, "err", err) // 读失败降级为空会话，不阻塞
 			} else {
 				h.messages = msgs
 			}

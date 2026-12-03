@@ -9,8 +9,10 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -96,6 +98,28 @@ func (rec *statusRecorder) WriteHeader(code int) {
 	rec.ResponseWriter.WriteHeader(code)
 }
 
+// traceKey 是请求级 trace id 的 context 键
+type contextKey string
+
+const traceKey contextKey = "trace"
+
+// traceFrom 从请求 context 中取 trace id；无则返回占位符
+func traceFrom(ctx context.Context) string {
+	if v, ok := ctx.Value(traceKey).(string); ok {
+		return v
+	}
+	return "-"
+}
+
+// truncate 截断字符串用于日志摘要
+func truncate(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "..."
+}
+
 // withLogging 是访问日志中间件，包装一个 handler，
 // 记录请求的方法、路径、状态码和耗时
 func withLogging(next http.Handler) http.Handler {
@@ -103,9 +127,23 @@ func withLogging(next http.Handler) http.Handler {
 		start := time.Now()
 		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
 
-		next.ServeHTTP(rec, r) // 调用真正的 handler 并全程计时
+		// 生成请求级 trace id, 注入 context 供 handler 内所有日志携带
+		trace := newSessionID()[:8]
+		ctx := context.WithValue(r.Context(), traceKey, trace)
+		r = r.WithContext(ctx)
 
-		log.Printf("%s %s %d %s", r.Method, r.URL.Path, rec.status, time.Since(start))
+		// 开始日志只记入口信息：status/duration 此时还没产生，放在结束日志里
+		slog.Info("request started",
+			"trace", trace,
+			"method", r.Method,
+			"path", r.URL.Path)
+		next.ServeHTTP(rec, r.WithContext(ctx))
+		slog.Info("request done",
+			"trace", trace,
+			"method", r.Method,
+			"path", r.URL.Path,
+			"status", rec.status,
+			"duration", time.Since(start).String())
 	})
 }
 
@@ -126,6 +164,7 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 	if id == "" {
 		id = newSessionID()
 	}
+	trace := traceFrom(r.Context())
 	hist := chatSessions.Get(id)
 
 	// 取引用加锁读：客户端可能被 /config 热替换，nil 表示尚未配置
@@ -139,9 +178,16 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 
 	snapshot := hist.AddUser(req.Message)
 	if err := chatSessions.SaveMessage(id, llm.Message{Role: "user", Content: req.Message}); err != nil {
-		log.Printf("chat[%s]: save user msg: %v", id, err) // 保存失败时只打印日志
+		slog.Error("save user msg failed", "trace", trace, "session", id, "err", err)
 	}
-	log.Printf("chat[%s]: received %q (history=%d)", id, req.Message, len(snapshot))
+	// 隐私纪律：Info 只记索引（长度+前缀），全文在 Debug 和数据库
+	slog.Info("chat received",
+		"trace", trace, "session", id,
+		"msgLen", len(req.Message),
+		"prefix", truncate(req.Message, 30),
+		"historyLen", len(snapshot))
+	slog.Debug("chat received full",
+		"trace", trace, "session", id, "content", req.Message)
 
 	flusher, ok := w.(http.Flusher) // 类型断言，这层 w 支持即时推送吗
 	if !ok {
@@ -159,9 +205,11 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 	reply, err := client.ChatWithTools(r.Context(), snapshot,
 		systemPrompt,
 		toolRegistry.Decls(), func(call llm.ToolCall) (string, error) {
-			log.Printf("chat[%s]: tool call: %s(%s)", id, call.Name, call.Arguments)
+			slog.Info("tool call", "trace", trace, "session", id,
+				"tool", call.Name, "args", truncate(call.Arguments, 50))
 			result, err := toolRegistry.Execute(call)
-			log.Printf("chat[%s]: tool result: %s (err=%v)", id, result, err)
+			slog.Info("tool result", "trace", trace, "session", id,
+				"tool", call.Name, "result", truncate(result, 100), "err", err)
 			return result, err
 		},
 		func(delta string) {
@@ -177,7 +225,7 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		})
 	if err != nil {
-		log.Printf("ChatStream: %v", err)
+		slog.Error("chat stream failed", "trace", trace, "session", id, "err", err)
 		fmt.Fprint(w, "data: [ERROR]\n\n") // 以事件形式告知下游失败
 		flusher.Flush()
 		return // 不把残缺回复写进历史
@@ -187,9 +235,9 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 
 	hist.AddAssistant(reply)
 	if err := chatSessions.SaveMessage(id, llm.Message{Role: "assistant", Content: reply}); err != nil {
-		log.Printf("chat[%s]: save assistant msg: %v", id, err)
+		slog.Error("save assistant msg failed", "trace", trace, "session", id, "err", err)
 	}
-	log.Printf("chat[%s]: history: %s", id, hist.JSON())
+	slog.Debug("session history", "trace", trace, "session", id, "history", hist.JSON())
 }
 
 // configHandler 返回当前模型服务配置
@@ -220,13 +268,19 @@ func clientSnapshot() *llm.Client {
 // respondVerifyError 把探测错误按类别呈现：完整详情只进日志，
 // 对外仅给粗粒度文案。上游 4xx 属配置问题（400），其余属环境问题（5xx）。
 func respondVerifyError(w http.ResponseWriter, err error) {
-	log.Printf("config: verify: %v", err)
-
 	var ve *llm.VerifyError
 	if !errors.As(err, &ve) {
+		slog.Error("verify failed (unexpected error type)", "err", err)
 		http.Error(w, "verify failed", http.StatusInternalServerError)
 		return
 	}
+	// 级别按类别：4xx 是用户可修的配置问题（Warn），其余是环境问题（Error）
+	if ve.Kind == llm.KindUpstream && ve.Status >= 400 && ve.Status < 500 {
+		slog.Warn("config verify rejected", "kind", string(ve.Kind), "status", ve.Status, "detail", ve.Detail)
+	} else {
+		slog.Error("config verify failed", "kind", string(ve.Kind), "status", ve.Status, "detail", ve.Detail)
+	}
+
 	switch ve.Kind {
 	case llm.KindUpstream:
 		if ve.Status >= 400 && ve.Status < 500 {
@@ -287,7 +341,7 @@ func verifyHandler(w http.ResponseWriter, r *http.Request) {
 func sessionsHandler(w http.ResponseWriter, r *http.Request) {
 	list, err := appStore.ListSessions()
 	if err != nil {
-		log.Printf("sessions: list: %v", err)
+		slog.Error("list sessions failed", "err", err)
 		http.Error(w, "load sessions failed", http.StatusInternalServerError)
 		return
 	}
@@ -303,7 +357,7 @@ func sessionMessagesHandler(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	msgs, err := appStore.LoadSession(id)
 	if err != nil {
-		log.Printf("sessions: load %s: %v", id, err)
+		slog.Error("load session failed", "session", id, "err", err)
 		http.Error(w, "load messages failed", http.StatusInternalServerError)
 		return
 	}
@@ -346,13 +400,13 @@ func setConfigHandler(w http.ResponseWriter, r *http.Request) {
 	llmMu.Unlock()
 
 	if err := appStore.SetConfig("baseURL", req.BaseURL); err != nil {
-		log.Printf("config: save baseURL: %v", err)
+		slog.Error("config save failed", "key", "baseURL", "err", err)
 	}
 	if err := appStore.SetConfig("model", req.Model); err != nil {
-		log.Printf("config: save model: %v", err)
+		slog.Error("config save failed", "key", "model", "err", err)
 	}
 
-	log.Printf("config: llm client replaced (model=%s baseURL=%s)", req.Model, req.BaseURL)
+	slog.Info("llm client replaced", "model", req.Model, "baseURL", req.BaseURL)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 }
@@ -395,6 +449,27 @@ func main() {
 		log.Fatal(err)
 	}
 
+	// 日志写入终端+文件，LOG_LEVEL 控制级别（默认 info）
+	logDir := filepath.Join(*dataDir, "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		log.Fatal(err)
+	}
+	logFile, err := os.OpenFile(
+		filepath.Join(logDir, "app-"+time.Now().Format("20060102-150405")+".log"),
+		os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer logFile.Close()
+
+	level := slog.LevelInfo
+	if os.Getenv("LOG_LEVEL") == "debug" {
+		level = slog.LevelDebug
+	}
+	logger := slog.New(slog.NewTextHandler(io.MultiWriter(os.Stdout, logFile),
+		&slog.HandlerOptions{Level: level}))
+	slog.SetDefault(logger) // 所有包的 slog 调用统一走此配置
+
 	st, err := store.Open(filepath.Join(*dataDir, "box4chat.db"))
 	if err != nil {
 		log.Fatal(err)
@@ -403,7 +478,7 @@ func main() {
 	appStore = st
 
 	if llmClient, err = loadLLMConfig(st); err != nil {
-		log.Printf("startup: %v", err)
+		slog.Warn("startup config incomplete", "err", err)
 		llmClient = nil
 	}
 
@@ -428,7 +503,7 @@ func main() {
 	mux.Handle("GET /sessions/{id}", withLogging(http.HandlerFunc(sessionMessagesHandler)))
 
 	addr := "127.0.0.1:8080"
-	log.Printf("HTTP server listening on %s", addr)
+	slog.Info("server listening", "addr", addr)
 	srv := &http.Server{Addr: addr, Handler: mux}
 
 	// Ctrl+C / SIGTERM → context 取消（信号不再走默认的"立即终止"）
@@ -443,13 +518,13 @@ func main() {
 	}()
 
 	<-ctx.Done() // 阻塞，直到收到关闭信号
-	log.Printf("shutting down")
+	slog.Info("shutting down")
 
 	// 给在途请求最多 10 秒收尾（流式回复可能还要写一会儿）
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
-		log.Printf("shutdown: %v", err)
+		slog.Error("shutdown error", "err", err)
 	}
 	// main 返回 → defer st.Close() 执行 → 数据库正常关闭
 }
