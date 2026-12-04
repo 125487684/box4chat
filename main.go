@@ -25,13 +25,19 @@ import (
 //go:embed web
 var webFS embed.FS
 
+// 可调部署配置：集中声明；后续如需配置文件/flag，迁移入口在此
+const (
+	defaultAddr = "127.0.0.1:8080" // 监听地址（单用户本地，固定回环）
+)
+
 // 全局状态声明点：初始化在 main()，各文件按需使用
 var (
 	llmMu        sync.Mutex
 	chatSessions *chat.Sessions // main 中初始化
 	llmClient    *llm.Client
 	appStore     *store.Store
-	toolRegistry *tools.Registry // main 中初始化
+	toolRegistry *tools.Registry        // main 中初始化
+	confirms     = newConfirmRegistry() // 工具执行的用户确认注册表
 )
 
 func main() {
@@ -79,9 +85,16 @@ func main() {
 
 	chatSessions = chat.NewSessions(st)
 
+	// 模型工作区：文件类工具的根目录（写入、上传、导出都在此范围内）
+	workspace := filepath.Join(*dataDir, "files")
+	if err := os.MkdirAll(workspace, 0o755); err != nil {
+		log.Fatal(err)
+	}
+
 	toolRegistry = tools.NewRegistry()
 	toolRegistry.Register(tools.Dice{})
 	toolRegistry.Register(tools.TimeNow{})
+	toolRegistry.Register(tools.Note{Workspace: workspace})
 
 	webRoot, err := fs.Sub(webFS, "web")
 	if err != nil {
@@ -96,8 +109,9 @@ func main() {
 	mux.Handle("POST /config/verify", withLogging(http.HandlerFunc(verifyHandler)))
 	mux.Handle("GET /sessions", withLogging(http.HandlerFunc(sessionsHandler)))
 	mux.Handle("GET /sessions/{id}", withLogging(http.HandlerFunc(sessionMessagesHandler)))
+	mux.Handle("POST /tool/confirm", withLogging(http.HandlerFunc(confirmHandler)))
 
-	addr := "127.0.0.1:8080"
+	addr := defaultAddr
 	slog.Info("server listening", "addr", addr)
 	srv := &http.Server{Addr: addr, Handler: mux}
 

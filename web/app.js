@@ -65,6 +65,11 @@ document.getElementById('new-session').addEventListener('click', () => {
   log.innerHTML = '';
 });
 
+// truncateText 前端截断摘要（多字节安全：按字符切）
+function truncateText(s, n) {
+  return s.length <= n ? s : s.slice(0, n) + '...';
+}
+
 // append 创建一条消息气泡并返回内容节点
 function append(role) {
   const div = document.createElement('div');
@@ -82,6 +87,56 @@ form.addEventListener('submit', async (e) => {
   append('user').textContent = message;
   const bubble = append('assistant');
   const statusEl = append('assistant tool-status'); // 状态提示行（收到正文后移除）
+
+  let confirmCard = null;
+
+  // showConfirmCard 渲染确认卡片，点击按钮回传决定
+  function showConfirmCard(c) {
+    confirmCard = document.createElement('div');
+    confirmCard.className = 'confirm-card';
+
+    // 摘要：服务端已生成人类可读文案（c.summary），前端折叠换行 + 截断
+    const text = (c.summary || '').replaceAll('\n', ' ');
+    const info = document.createElement('div');
+    info.className = 'confirm-info';
+    info.textContent = `工具 ${c.tool} 请求执行${text ? '：' + truncateText(text, 50) : ''}`;
+
+    // 完整信息按需展开：人类可读摘要的全文（原始换行格式保留）
+    if (c.summary || c.args) {
+      const details = document.createElement('details');
+      const sum = document.createElement('summary');
+      sum.textContent = '查看完整信息';
+      const full = document.createElement('pre');
+      full.className = 'confirm-full';
+      full.textContent = c.summary || c.args; // 优先人类摘要，无则回退原始参数
+      details.append(sum, full);
+      info.appendChild(details);
+    }
+
+    const row = document.createElement('div');
+    row.className = 'confirm-actions';
+    const allow = document.createElement('button');
+    allow.textContent = '允许';
+    const deny = document.createElement('button');
+    deny.textContent = '拒绝';
+    allow.addEventListener('click', () => respondConfirm(c.id, true));
+    deny.addEventListener('click', () => respondConfirm(c.id, false));
+    row.append(allow, deny);
+    confirmCard.append(info, row);
+    log.appendChild(confirmCard);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  // respondConfirm 回传用户决定并移除卡片
+  async function respondConfirm(id, approved) {
+    if (confirmCard) { confirmCard.remove(); confirmCard = null; }
+    await fetch('/tool/confirm', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ id, approved }),
+    });
+    if (!approved) statusEl.textContent = '已拒绝工具执行';
+  }
 
   const resp = await fetch('/chat', {
     method: 'POST',
@@ -114,6 +169,10 @@ form.addEventListener('submit', async (e) => {
         continue;
       }
       const obj = JSON.parse(data);
+      if (obj.confirm !== undefined) {
+        showConfirmCard(obj.confirm);              // 确认卡片：等用户决定
+        continue;
+      }
       if (obj.status !== undefined) {
         statusEl.textContent = obj.status;   // 状态事件：更新提示行
       } else {
@@ -124,6 +183,7 @@ form.addEventListener('submit', async (e) => {
     }
   }
   statusEl.remove(); // 边界清理：全程无正文时不残留提示行
+  if (confirmCard) { confirmCard.remove(); confirmCard = null; } // 超时场景兜底
   renderSessionList();
 });
 

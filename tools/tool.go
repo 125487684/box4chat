@@ -8,8 +8,12 @@ import (
 
 // Tool 是一个可被模型调用的工具：协议声明 + 执行逻辑。
 // 新增工具 = 实现此接口 + 在 Registry 注册，两步。
+// NeedsApproval 为 true 的工具，执行前必须经过用户确认（人类门禁）。
+// Summary 面向人类（确认卡片），Decl 面向模型（协议声明）——同一工具的两张脸。
 type Tool interface {
 	Decl() llm.Tool
+	NeedsApproval() bool
+	Summary(call llm.ToolCall) string // 本次调用的人类可读摘要（确认卡片显示用）
 	Execute(call llm.ToolCall) (string, error)
 }
 
@@ -44,4 +48,10 @@ func (r *Registry) Execute(call llm.ToolCall) (string, error) {
 		return "", fmt.Errorf("unknown tool: %s", call.Name)
 	}
 	return t.Execute(call)
+}
+
+// Get 按名称返回工具实例，供执行前查询审批策略等元信息
+func (r *Registry) Get(name string) (Tool, bool) {
+	t, ok := r.byName[name]
+	return t, ok
 }

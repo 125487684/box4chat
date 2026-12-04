@@ -23,3 +23,11 @@ func (Dice) Decl() llm.Tool {
 func (Dice) Execute(call llm.ToolCall) (string, error) {
 	return fmt.Sprintf(`{"result": %d}`, rand.Intn(6)+1), nil
 }
+
+// Summary 返回本次调用的人类可读摘要（无参数工具为固定文案）
+func (Dice) Summary(call llm.ToolCall) string {
+	return "掷一个六面骰子"
+}
+
+// NeedsApproval 掷骰子是低风险只读操作，自动执行
+func (Dice) NeedsApproval() bool { return false }

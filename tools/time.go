@@ -35,3 +35,11 @@ func (TimeNow) Execute(call llm.ToolCall) (string, error) {
 
 	return cst.Format("2006-01-02 15:04:05 -0700 MST") + " (" + cst.Format("Monday") + ")", nil
 }
+
+// NeedsApproval 时间查询是低风险只读操作，自动执行
+func (TimeNow) NeedsApproval() bool { return false }
+
+// Summary 返回本次调用的人类可读摘要
+func (TimeNow) Summary(call llm.ToolCall) string {
+	return "查询当前日期时间"
+}

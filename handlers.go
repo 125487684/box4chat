@@ -11,6 +11,10 @@ import (
 	"github.com/125487684/box4chat/store"
 )
 
+// confirmTimeout 是用户确认卡片的等待时长；0 表示永久等待
+// （仅用户响应或关闭页面可结束；HTTP 层无超时，流式请求可无限挂起）
+const confirmTimeout = 0 * time.Second
+
 // chatRequest 是 /chat 接口的入参
 type chatRequest struct {
 	Message   string `json:"message"`
@@ -25,6 +29,14 @@ type deltaEvent struct {
 // statusEvent 是 /chat 下行的工具执行状态事件
 type statusEvent struct {
 	Status string `json:"status"`
+}
+
+// confirmEvent 是 /chat 下行的用户确认请求事件
+type confirmEvent struct {
+	ID      string `json:"id"`
+	Tool    string `json:"tool"`
+	Summary string `json:"summary"` // 人类可读摘要（工具 Summary 生成）
+	Args    string `json:"args"`    // 原始调用参数（审计用，details 展开）
 }
 
 // chatHandler 处理 POST /chat：解析用户消息，流式调用模型并转发增量
@@ -85,6 +97,36 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 	reply, err := client.ChatWithTools(r.Context(), snapshot,
 		systemPrompt,
 		toolRegistry.Decls(), func(call llm.ToolCall) (string, error) {
+			// 审批策略：需要确认的工具先过用户门禁（人类门禁层）
+			if tool, ok := toolRegistry.Get(call.Name); ok && tool.NeedsApproval() {
+				confirmID, ch := confirms.newConfirm()
+				summary := tool.Summary(call)
+				if summary == "" {
+					summary = truncate(call.Arguments, 50) // 工具未提供摘要时回退原始参数
+				}
+				slog.Info("confirmation requested", "trace", trace, "session", id,
+					"tool", call.Name, "confirmID", confirmID)
+				if ev, err := json.Marshal(struct {
+					Confirm confirmEvent `json:"confirm"` // 外层包裹：前端按 obj.confirm 识别确认事件
+				}{Confirm: confirmEvent{
+					ID:      confirmID,
+					Tool:    call.Name,
+					Summary: summary,
+					Args:    call.Arguments, // 全量下发，截断权在前端
+				}}); err == nil {
+					fmt.Fprintf(w, "data: %s\n\n", ev)
+				}
+				flusher.Flush()
+
+				approved, reason := confirms.wait(r.Context(), confirmID, ch, confirmTimeout)
+				if !approved {
+					slog.Warn("confirmation denied", "trace", trace, "session", id,
+						"tool", call.Name, "reason", reason)
+					return "", fmt.Errorf("user did not approve tool execution (%s)", reason)
+				}
+				slog.Info("confirmation approved", "trace", trace, "session", id,
+					"tool", call.Name)
+			}
 			slog.Info("tool call", "trace", trace, "session", id,
 				"tool", call.Name, "args", truncate(call.Arguments, 50))
 			result, err := toolRegistry.Execute(call)
@@ -118,6 +160,27 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 		slog.Error("save assistant msg failed", "trace", trace, "session", id, "err", err)
 	}
 	slog.Debug("session history", "trace", trace, "session", id, "history", hist.JSON())
+}
+
+// confirmRequest 是 /tool/confirm 接口的入参
+type confirmRequest struct {
+	ID       string `json:"id"`
+	Approved bool   `json:"approved"`
+}
+
+// confirmHandler 接收浏览器回传的用户决定
+func confirmHandler(w http.ResponseWriter, r *http.Request) {
+	var req confirmRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.ID == "" {
+		http.Error(w, "invalid request body", http.StatusBadRequest)
+		return
+	}
+	if !confirms.resolve(req.ID, req.Approved) {
+		http.Error(w, "unknown confirmation id", http.StatusNotFound)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	json.NewEncoder(w).Encode(map[string]bool{"ok": true})
 }
 
 // sessionsHandler 返回全部会话列表
