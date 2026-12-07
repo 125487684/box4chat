@@ -11,12 +11,9 @@ import (
 	"github.com/125487684/box4chat/llm"
 )
 
-// Note 是工作区笔记工具：把文本写入模型工作区。
+// Note 是工作区笔记工具：把文本写入工作区。
 // 写操作是敏感操作（NeedsApproval=true），执行前必须过用户确认。
-// 写入路径完全由服务端控制（时间戳命名），不接受模型指定路径。
-type Note struct {
-	Workspace string // 工作区根目录，由 main 注入
-}
+type Note struct{}
 
 // Decl 返回工具声明
 func (Note) Decl() llm.Tool {
@@ -42,8 +39,8 @@ func (Note) Summary(call llm.ToolCall) string {
 	return "保存笔记：" + args.Note
 }
 
-// Execute 校验内容并写入工作区
-func (n Note) Execute(call llm.ToolCall) (string, error) {
+// ExecuteIn 校验内容并写入会话工作区（实现 WorkspaceTool）
+func (n Note) ExecuteIn(workspace string, call llm.ToolCall) (string, error) {
 	var args struct {
 		Note string `json:"note"`
 	}
@@ -58,8 +55,11 @@ func (n Note) Execute(call llm.ToolCall) (string, error) {
 		return "", fmt.Errorf("note too large: %d bytes (max %d)", len(args.Note), maxNote)
 	}
 
+	if err := os.MkdirAll(workspace, 0o755); err != nil { // 惰性创建：首次使用文件工具时
+		return "", fmt.Errorf("create workspace: %w", err)
+	}
 	name := "note-" + time.Now().Format("20060102-150405") + ".txt"
-	path := filepath.Join(n.Workspace, name)
+	path := filepath.Join(workspace, name)
 	if err := os.WriteFile(path, []byte(args.Note), 0o644); err != nil {
 		return "", fmt.Errorf("write file: %w", err)
 	}

@@ -37,6 +37,7 @@ var (
 	llmClient    *llm.Client
 	appStore     *store.Store
 	toolRegistry *tools.Registry        // main 中初始化
+	filesRoot    string                 // 模型工作区根目录，main 中初始化
 	confirms     = newConfirmRegistry() // 工具执行的用户确认注册表
 )
 
@@ -85,16 +86,16 @@ func main() {
 
 	chatSessions = chat.NewSessions(st)
 
-	// 模型工作区：文件类工具的根目录（写入、上传、导出都在此范围内）
-	workspace := filepath.Join(*dataDir, "files")
-	if err := os.MkdirAll(workspace, 0o755); err != nil {
+	// 模型工作区：按会话切分子目录
+	filesRoot = filepath.Join(*dataDir, "files")
+	if err := os.MkdirAll(filesRoot, 0o755); err != nil {
 		log.Fatal(err)
 	}
 
 	toolRegistry = tools.NewRegistry()
 	toolRegistry.Register(tools.Dice{})
 	toolRegistry.Register(tools.TimeNow{})
-	toolRegistry.Register(tools.Note{Workspace: workspace})
+	toolRegistry.Register(tools.Note{})
 
 	webRoot, err := fs.Sub(webFS, "web")
 	if err != nil {

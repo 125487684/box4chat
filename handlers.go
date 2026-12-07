@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"time"
 
 	"github.com/125487684/box4chat/llm"
@@ -56,8 +57,14 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 	if id == "" {
 		id = newSessionID()
 	}
+	if !validSessionID(id) {
+		http.Error(w, "invalid session id", http.StatusBadRequest)
+		return
+	}
 	trace := traceFrom(r.Context())
 	hist := chatSessions.Get(id)
+	// 本会话的工作区根目录
+	sessionWS := filepath.Join(filesRoot, id)
 
 	// 取引用加锁读：客户端可能被 /config 热替换，nil 表示尚未配置
 	llmMu.Lock()
@@ -129,7 +136,7 @@ func chatHandler(w http.ResponseWriter, r *http.Request) {
 			}
 			slog.Info("tool call", "trace", trace, "session", id,
 				"tool", call.Name, "args", truncate(call.Arguments, 50))
-			result, err := toolRegistry.Execute(call)
+			result, err := toolRegistry.Execute(sessionWS, call)
 			slog.Info("tool result", "trace", trace, "session", id,
 				"tool", call.Name, "result", truncate(result, 100), "err", err)
 			return result, err

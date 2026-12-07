@@ -45,7 +45,8 @@ func TestRegistryUnknownTool(t *testing.T) {
 	r := NewRegistry()
 	r.Register(Dice{})
 
-	_, err := r.Execute(llm.ToolCall{Name: "web_search"})
+	// workspace 传假值即可：unknown tool 在查名阶段就返回，不会碰盘
+	_, err := r.Execute("ws", llm.ToolCall{Name: "web_search"})
 	if err == nil {
 		t.Fatal("unknown tool should error")
 	}

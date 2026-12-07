@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"time"
 )
 
@@ -38,6 +39,16 @@ func newSessionID() string {
 		return fmt.Sprintf("%x", time.Now().UnixNano())
 	}
 	return hex.EncodeToString(b)
+}
+
+// validSessionID 校验传入的会话 id
+func validSessionID(id string) bool {
+	if len(id) != 16 {
+		return false
+	}
+
+	_, err := strconv.ParseUint(id, 16, 64)
+	return err == nil
 }
 
 // traceKey 是请求级 trace id 的 context 键
