@@ -194,3 +194,28 @@ if (currentSessionId()) {
 }
 
 mountConfig(document.getElementById('config-root'));
+
+// ===== 主题切换：自动(跟随系统) → 浅色 → 深色 循环，localStorage 记忆选择 =====
+const THEME_KEY = 'box4chat-theme';
+const THEME_LABEL = { auto: '主题：自动', light: '主题：浅色', dark: '主题：深色' };
+const themeBtn = document.getElementById('theme-toggle');
+
+// applyTheme 把主题落到 html 的 data-theme 属性上（CSS 据此选变量组）
+function applyTheme(mode) {
+  if (mode === 'auto') {
+    delete document.documentElement.dataset.theme; // 无属性 = 跟随系统
+  } else {
+    document.documentElement.dataset.theme = mode;
+  }
+  themeBtn.textContent = THEME_LABEL[mode];
+}
+
+let themeMode = 'auto';
+try { themeMode = localStorage.getItem(THEME_KEY) || 'auto'; } catch { /* 存储不可用时降级为自动 */ }
+applyTheme(themeMode);
+
+themeBtn.addEventListener('click', () => {
+  themeMode = { auto: 'light', light: 'dark', dark: 'auto' }[themeMode];
+  try { localStorage.setItem(THEME_KEY, themeMode); } catch { /* 降级：仅本次会话生效 */ }
+  applyTheme(themeMode);
+});

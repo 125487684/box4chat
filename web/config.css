@@ -1,45 +1,61 @@
-/* config.css — 配置模块样式，独立于聊天界面样式（style.css） */
+/* config.css — 配置模块样式，与 style.css 共用同一套 design tokens
+   （变量定义在 style.css 的 :root，深色模式自动覆盖） */
 
 /* 模型设置区 */
 .settings {
-  padding: 12px;
-  background: #fff;
-  border-bottom: 1px solid #eee;
+  padding: 12px 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
 }
 
 .settings summary {
   cursor: pointer;
   font-weight: 600;
-  font-size: 14px;
+  font-size: var(--fs-title);
 }
 
 .settings label {
   display: block;
-  margin: 8px 0;
+  margin: 8px 0 2px;
   font-size: 13px;
-  color: #666;
+  color: var(--text-2);
 }
 
 .settings input {
   width: 100%;
-  padding: 6px 10px;
-  border: 1px solid #ccc;
-  border-radius: 6px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+  outline: none;
+  transition: border-color .15s, box-shadow .15s;
+}
+
+.settings input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
 }
 
 .settings small {
   display: block;
   margin-top: 2px;
-  color: #999;
+  color: var(--text-2);
 }
 
 .settings button {
-  padding: 6px 16px;
+  padding: 8px 16px;
   border: none;
-  border-radius: 6px;
-  background: #2563eb;
+  border-radius: 8px;
+  background: var(--accent);
   color: #fff;
   cursor: pointer;
+}
+
+.settings button:hover {
+  background: var(--accent);
+  filter: brightness(1.1);
 }
 
 .cfg-actions {
