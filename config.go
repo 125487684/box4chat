@@ -161,32 +161,41 @@ func setConfigHandler(w http.ResponseWriter, r *http.Request) {
 		slog.Error("config save failed", "key", "model", "err", err)
 	}
 
+	if req.APIKey != "" {
+		if err := appStore.SetConfig("apiKey", req.APIKey); err != nil {
+			slog.Error("config save failed", "key", "apiKey", "err", err)
+		}
+	}
+
 	slog.Info("llm client replaced", "model", req.Model, "baseURL", req.BaseURL)
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
 }
 
-// loadLLMConfig 从环境变量读取模型服务配置并构造客户端。
-// 优先级：环境变量 > 库中保存的配置 > 默认值。
+// loadLLMConfig 构造客户端，config 表 > 环境变量。
 func loadLLMConfig(st *store.Store) (*llm.Client, error) {
-	apiKey := os.Getenv("LLM_API_KEY")
-	baseURL := os.Getenv("LLM_BASE_URL")
-	model := os.Getenv("LLM_MODEL")
+	var baseURL, model string
+	var apiKey string
 
-	// 环境变量 > 库中保存的配置 > 默认值
 	if st != nil {
-		if baseURL == "" {
-			baseURL, _ = st.Config("baseURL")
-		}
-		if model == "" {
-			model, _ = st.Config("model")
-		}
+		baseURL, _ = st.Config("baseURL")
+		model, _ = st.Config("model")
+		apiKey, _ = st.Config("apiKey")
+	}
+	if apiKey == "" {
+		apiKey = os.Getenv("LLM_API_KEY")
+	}
+	if baseURL == "" {
+		baseURL = os.Getenv("LLM_BASE_URL")
+	}
+	if model == "" {
+		model = os.Getenv("LLM_MODEL")
 	}
 	if baseURL == "" {
 		baseURL = "https://ark.cn-beijing.volces.com/api/coding/v3"
 	}
 	if apiKey == "" {
-		return nil, errors.New("LLM_API_KEY not set")
+		return nil, errors.New("LLM_API_KEY not set (neither in database nor environment)")
 	}
 	if model == "" {
 		model = "ark-code-latest"
