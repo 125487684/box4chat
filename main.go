@@ -92,6 +92,7 @@ func main() {
 		log.Fatal(err)
 	}
 
+	// 工具注册
 	toolRegistry = tools.NewRegistry()
 	toolRegistry.Register(tools.Dice{})
 	toolRegistry.Register(tools.TimeNow{})

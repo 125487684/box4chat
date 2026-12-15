@@ -6,27 +6,22 @@ import (
 	"github.com/125487684/box4chat/llm"
 )
 
-// toolMeta 是所有工具的公共元信息：协议声明、审批策略、人类可读摘要。
-// Registry 的存储与注册都以它为单位；执行形态（Execute / ExecuteIn）由分发时断言决定。
+// toolMeta 是所有工具的公共元信息：声明、审批策略、摘要
 type toolMeta interface {
 	Decl() llm.Tool
 	NeedsApproval() bool
 	Summary(call llm.ToolCall) string // 本次调用的人类可读摘要（确认卡片显示用）
 }
 
-// Tool 是一个可被模型调用的工具：协议声明 + 执行逻辑。
-// 新增工具 = 实现此接口 + 在 Registry 注册，两步。
-// NeedsApproval 为 true 的工具，执行前必须经过用户确认（人类门禁）。
-// Summary 面向人类（确认卡片），Decl 面向模型（协议声明）——同一工具的两张脸。
+// Tool 可被模型调用。新增工具 = 实现此接口 + 在 Registry 注册；
+// NeedsApproval 为 true 时执行前需用户确认
 type Tool interface {
 	toolMeta
 	Execute(call llm.ToolCall) (string, error)
 }
 
-// WorkspaceTool 是文件类工具的扩展接口：实现它的工具在执行时
-// 收到本次调用的会话工作区根目录（files/<sessionID>/）。
-// 它同时是安全审计标记：实现此接口 = 此工具会触碰磁盘。
-// 与 Tool 并列而非嵌套——workspace 工具不必再实现一个用不上的 Execute。
+// WorkspaceTool 由触碰磁盘的工具实现：执行时收到会话工作区根（files/<sessionID>/）
+// 它是安全审计标记：实现此接口 = 触碰磁盘
 type WorkspaceTool interface {
 	toolMeta
 	// ExecuteIn 在指定会话工作区内执行本次调用
