@@ -78,6 +78,27 @@ function append(role) {
   return div;
 }
 
+// SCROLL_STICK_PX 判定是否移动用户视口的容差（px）
+const SCROLL_STICK_PX = 40;
+
+// isNearBottom 判断用户视口底边是否距离内容底边不足容差
+function isNearBottom() {
+  return log.scrollTop +log.clientHeight >= log.scrollHeight - SCROLL_STICK_PX;
+}
+
+// ===== 跳到底部按钮：与粘性判定共用同一个几何结论 =====
+const jumpBtn = document.getElementById('jump-bottom');
+
+// scroll 事件在任何滚动（用户或程序）时触发，是最省事的显隐更新点
+log.addEventListener('scroll', () => {
+  jumpBtn.classList.toggle('visible', !isNearBottom());
+});
+
+// 点击平滑跳底
+jumpBtn.addEventListener('click', () => {
+  log.scrollTo({ top: log.scrollHeight, behavior: 'smooth' });
+});
+
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
   const message = input.value.trim();
@@ -87,6 +108,7 @@ form.addEventListener('submit', async (e) => {
   append('user').textContent = message;
   const bubble = append('assistant');
   const statusEl = append('assistant tool-status'); // 状态提示行（收到正文后移除）
+  log.scrollTop = log.scrollHeight;
 
   let confirmCard = null;
 
@@ -169,6 +191,7 @@ form.addEventListener('submit', async (e) => {
         continue;
       }
       const obj = JSON.parse(data);
+      const stick = isNearBottom();
       if (obj.confirm !== undefined) {
         showConfirmCard(obj.confirm);              // 确认卡片：等用户决定
         continue;
@@ -179,7 +202,9 @@ form.addEventListener('submit', async (e) => {
         statusEl.remove();                   // 收到正文：移除状态提示
         bubble.textContent += obj.delta;     // 对应后端 deltaEvent
       }
-      log.scrollTop = log.scrollHeight;      // 跟随滚动
+      if (stick) {
+        log.scrollTop = log.scrollHeight;      // 跟随滚动
+      }
     }
   }
   statusEl.remove(); // 边界清理：全程无正文时不残留提示行

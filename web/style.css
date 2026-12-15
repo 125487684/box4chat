@@ -157,6 +157,35 @@ button:hover {
   height: 100vh;
 }
 
+/* log 的定位壳：不滚动，专供悬浮按钮锚定；flex:1 接管原 .log 的伸缩 */
+.log-wrap {
+  flex: 1;
+  min-height: 0;      /* 防 flex 子项被内容撑开（min-height:auto 陷阱），让 .log 自己出滚动条 */
+  position: relative;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 跳到底部悬浮按钮：仅在用户离开底部时显示（显隐由 JS 切换 .visible） */
+.jump-bottom {
+  position: absolute;
+  right: 16px;
+  bottom: 16px;               /* 悬浮在日志视口右下角，相对 log-wrap 定位 */
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: 50%;
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  font-size: 16px;
+  display: none;              /* 默认隐藏 */
+}
+
+.jump-bottom.visible {
+  display: block;
+}
+
 .log {
   flex: 1;
   overflow-y: auto;
